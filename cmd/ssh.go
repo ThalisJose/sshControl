@@ -16,6 +16,7 @@ import (
 	"github.com/alexeiev/sshControl/config"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/term"
 )
 
@@ -81,16 +82,7 @@ func (s *SSHConnection) Connect() error {
 	}
 
 	// Configura remote forwarding se proxy estiver habilitado
-	if s.ProxyEnabled {
-		s.debugLog("Configurando proxy reverso (remote forwarding)...")
-		if err := s.setupRemoteForwarding(client); err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Aviso: Não foi possível configurar proxy forwarding: %v\n", err)
-		} else {
-			fmt.Printf("\n✅ Proxy tunnel ativo!\n")
-			fmt.Printf("   Execute no host remoto:\n")
-			fmt.Printf("   export {https,http,ftp}_proxy=http://127.0.0.1:%d\n\n", s.ProxyPort)
-		}
-	}
+	s.setupProxyIfEnabled(client)
 
 	// Cria uma sessão SSH
 	s.debugLog("Criando sessão SSH...")
@@ -149,6 +141,10 @@ func (s *SSHConnection) ExecuteCommand() (resultErr error) {
 		// Log warning mas não bloqueia
 		fmt.Fprintf(os.Stderr, "⚠️  Aviso: Não foi possível instalar chave pública: %v\n", err)
 	}
+
+	// Proxy reverso também vale com -c: o forwarding fica ativo durante
+	// o comando (antes ele era ignorado em silêncio neste caminho).
+	s.setupProxyIfEnabled(client)
 
 	// Cria uma sessão SSH
 	s.debugLog("Criando sessão SSH...")
@@ -406,7 +402,8 @@ func (s *SSHConnection) monitorTerminalResize(session *ssh.Session, fd int) {
 	}
 }
 
-// getSSHAgentAuth tenta obter autenticação via SSH Agent
+// getSSHAgentAuth tenta obter autenticação via SSH Agent (SSH_AUTH_SOCK).
+// A chave privada nunca é lida por este processo: quem assina é o agent.
 func (s *SSHConnection) getSSHAgentAuth() ssh.AuthMethod {
 	socket := os.Getenv("SSH_AUTH_SOCK")
 	if socket == "" {
@@ -421,22 +418,26 @@ func (s *SSHConnection) getSSHAgentAuth() ssh.AuthMethod {
 		return nil
 	}
 
-	agentClient := NewSSHAgentClient(conn)
+	agentClient := agent.NewClient(conn)
 	return ssh.PublicKeysCallback(agentClient.Signers)
 }
 
-// SSHAgentClient é um wrapper simples para o SSH Agent
-type SSHAgentClient struct {
-	conn net.Conn
-}
-
-func NewSSHAgentClient(conn net.Conn) *SSHAgentClient {
-	return &SSHAgentClient{conn: conn}
-}
-
-func (a *SSHAgentClient) Signers() ([]ssh.Signer, error) {
-	// Implementação básica - na prática, use golang.org/x/crypto/ssh/agent
-	return nil, nil
+// setupProxyIfEnabled ativa o proxy reverso quando solicitado (-p), tanto
+// na sessão interativa quanto na execução de comando (-c, inclusive -l).
+// Se o forwarding falhar, avisa claramente que o proxy NÃO está ativo e a
+// conexão/comando segue sem ele. Avisos vão para stderr para não poluir a
+// saída do comando remoto.
+func (s *SSHConnection) setupProxyIfEnabled(client *ssh.Client) {
+	if !s.ProxyEnabled {
+		return
+	}
+	s.debugLog("Configurando proxy reverso (remote forwarding)...")
+	if err := s.setupRemoteForwarding(client); err != nil {
+		fmt.Fprintf(os.Stderr, "⚠️  Aviso: proxy reverso solicitado (-p), mas NÃO foi possível ativá-lo em %s: %v\n", s.Host, err)
+		fmt.Fprintf(os.Stderr, "   O comando/sessão segue SEM proxy; http://127.0.0.1:%d no host remoto não vai responder.\n", s.ProxyPort)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "✅ Proxy reverso ativo em %s: no host remoto use export {https,http,ftp}_proxy=http://127.0.0.1:%d\n", s.Host, s.ProxyPort)
 }
 
 // setupRemoteForwarding configura o tunnel SSH reverso para o proxy

@@ -318,6 +318,10 @@ func (s *SSHConnection) ExecuteCommandWithOutput() (output string, exitCode int,
 	// Tenta instalar a chave pública se necessário (não bloqueia em caso de erro)
 	_ = s.installPublicKeyIfNeeded(client)
 
+	// Proxy reverso (-p) também vale em lote: forwarding ativo durante o
+	// comando, com aviso claro em stderr se não der para ativar.
+	s.setupProxyIfEnabled(client)
+
 	// Cria uma sessão SSH
 	s.debugLog("Criando sessão SSH...")
 	session, err := client.NewSession()

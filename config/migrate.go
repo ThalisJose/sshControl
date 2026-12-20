@@ -8,7 +8,12 @@ import (
 )
 
 // MigrateConfig verifica se o config.yaml do usuário possui todas as chaves do template.
-// Chaves faltantes são adicionadas com os valores padrão do template, sem remover dados existentes.
+// Chaves faltantes são adicionadas com valores vazios (listas viram [], textos
+// viram ""), sem remover dados existentes. Os exemplos do template (jump hosts,
+// usuários, hosts e proxy de exemplo) nunca são injetados num config que já
+// existe: reescrever o arquivo do usuário não pode criar acesso que ele não
+// cadastrou. Só escalares tipados (números/booleanos) recebem o padrão do
+// template, porque "" não é válido para eles.
 func MigrateConfig(configPath string) error {
 	// Lê o arquivo do usuário
 	userData, err := os.ReadFile(configPath)
@@ -84,9 +89,11 @@ func mergeNodes(dst, src *yaml.Node) bool {
 		dstIdx := findKeyIndex(dst, srcKey.Value)
 
 		if dstIdx == -1 {
-			// Chave não existe no config do usuário - adiciona
+			// Chave não existe no config do usuário - adiciona vazia,
+			// sem copiar os exemplos do template (jump hosts, usuários,
+			// hosts e proxy de exemplo não entram num config existente).
 			keyCopy := copyNode(srcKey)
-			valCopy := copyNode(srcVal)
+			valCopy := emptyValueNode(srcVal)
 			dst.Content = append(dst.Content, keyCopy, valCopy)
 			changed = true
 		} else {

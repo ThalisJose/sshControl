@@ -3,6 +3,8 @@ package updater
 import (
 	"archive/tar"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,6 +40,9 @@ type Asset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int    `json:"size"`
+	// Digest é o hash que a API do GitHub publica por asset
+	// (ex.: "sha256:<hex>"), quando disponível.
+	Digest string `json:"digest,omitempty"`
 }
 
 // Updater gerencia atualizações da ferramenta
@@ -86,51 +91,22 @@ func (u *Updater) CheckForUpdates() (*Release, bool, error) {
 	return &release, hasUpdate, nil
 }
 
-// Update baixa e instala a nova versão
+// Update baixa e instala a nova versão. O download só é aceito com o
+// checksum SHA-256 conferido (digest do asset na API do GitHub ou arquivo
+// checksums.txt da release): sem checksum, ou com checksum divergente, a
+// atualização é recusada e o binário atual não é tocado.
 func (u *Updater) Update(release *Release) error {
-	// Determina qual asset baixar baseado em OS e arquitetura
 	assetName := u.getAssetName(release.TagName)
 
-	var downloadURL string
-	for _, asset := range release.Assets {
-		if asset.Name == assetName {
-			downloadURL = asset.BrowserDownloadURL
-			break
-		}
-	}
-
-	if downloadURL == "" {
-		return fmt.Errorf("asset não encontrado para %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-
 	fmt.Printf("Baixando %s...\n", assetName)
-
-	// Baixa o arquivo
-	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Get(downloadURL)
+	tmpFile, err := u.downloadAndVerify(release, assetName, &http.Client{Timeout: 5 * time.Minute})
 	if err != nil {
-		return fmt.Errorf("erro ao baixar: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("erro ao baixar: status %d", resp.StatusCode)
-	}
-
-	// Cria arquivo temporário
-	tmpFile, err := os.CreateTemp("", "sc-update-*.tar.gz")
-	if err != nil {
-		return fmt.Errorf("erro ao criar arquivo temporário: %w", err)
+		return err
 	}
 	defer os.Remove(tmpFile.Name())
 	defer tmpFile.Close()
+	fmt.Println("✅ Checksum SHA-256 conferido.")
 
-	// Salva o download
-	if _, err := io.Copy(tmpFile, resp.Body); err != nil {
-		return fmt.Errorf("erro ao salvar download: %w", err)
-	}
-
-	// Extrai o binário
 	if _, err := tmpFile.Seek(0, 0); err != nil {
 		return fmt.Errorf("erro ao reposicionar arquivo: %w", err)
 	}
@@ -150,6 +126,118 @@ func (u *Updater) Update(release *Release) error {
 	fmt.Printf("Nova versão: %s\n", release.TagName)
 
 	return nil
+}
+
+// downloadAndVerify baixa o asset para um arquivo temporário e confere o
+// SHA-256 contra o checksum publicado na release. Sem checksum publicado
+// (nem digest do asset, nem checksums.txt com o asset), recusa baixar.
+func (u *Updater) downloadAndVerify(release *Release, assetName string, client *http.Client) (*os.File, error) {
+	var asset *Asset
+	for i := range release.Assets {
+		if release.Assets[i].Name == assetName {
+			asset = &release.Assets[i]
+			break
+		}
+	}
+	if asset == nil || asset.BrowserDownloadURL == "" {
+		return nil, fmt.Errorf("asset não encontrado para %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+
+	expected, err := u.expectedChecksum(release, asset, client)
+	if err != nil {
+		return nil, err
+	}
+	if expected == "" {
+		return nil, fmt.Errorf("release %s sem checksum SHA-256 para %s; atualização recusada por segurança", release.TagName, assetName)
+	}
+
+	resp, err := client.Get(asset.BrowserDownloadURL)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao baixar: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("erro ao baixar: status %d", resp.StatusCode)
+	}
+
+	tmpFile, err := os.CreateTemp("", "sc-update-*.tar.gz")
+	if err != nil {
+		return nil, fmt.Errorf("erro ao criar arquivo temporário: %w", err)
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmpFile, hash), resp.Body); err != nil {
+		tmpFile.Close()
+		os.Remove(tmpFile.Name())
+		return nil, fmt.Errorf("erro ao salvar download: %w", err)
+	}
+	if got := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(got, expected) {
+		tmpFile.Close()
+		os.Remove(tmpFile.Name())
+		return nil, fmt.Errorf("checksum SHA-256 divergente para %s (esperado %s, obtido %s); atualização recusada", assetName, expected, got)
+	}
+	return tmpFile, nil
+}
+
+// expectedChecksum resolve o SHA-256 esperado do asset: primeiro o digest
+// publicado pela API do GitHub, senão a linha do asset no checksums.txt da
+// release. Retorna "" quando a release não publica checksum nenhum.
+func (u *Updater) expectedChecksum(release *Release, asset *Asset, client *http.Client) (string, error) {
+	if digest := strings.TrimSpace(asset.Digest); digest != "" {
+		algo, value, found := strings.Cut(digest, ":")
+		if found && strings.EqualFold(algo, "sha256") && isSHA256Hex(value) {
+			return strings.ToLower(value), nil
+		}
+		return "", fmt.Errorf("digest publicado para %s não é um SHA-256 válido (%q); atualização recusada", asset.Name, digest)
+	}
+
+	var checksumsURL string
+	for _, candidate := range release.Assets {
+		if candidate.Name == "checksums.txt" {
+			checksumsURL = candidate.BrowserDownloadURL
+			break
+		}
+	}
+	if checksumsURL == "" {
+		return "", nil
+	}
+	resp, err := client.Get(checksumsURL)
+	if err != nil {
+		return "", fmt.Errorf("erro ao baixar checksums.txt: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("erro ao baixar checksums.txt: status %d", resp.StatusCode)
+	}
+	content, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	if err != nil {
+		return "", fmt.Errorf("erro ao ler checksums.txt: %w", err)
+	}
+	return parseChecksums(string(content), asset.Name), nil
+}
+
+// parseChecksums extrai o SHA-256 de um asset do formato do sha256sum:
+// "<hash>  <nome>" ou "<hash> *<nome>", uma linha por arquivo.
+func parseChecksums(content, assetName string) string {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) != 2 || !isSHA256Hex(fields[0]) {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		name = filepath.Base(name)
+		if name == assetName {
+			return strings.ToLower(fields[0])
+		}
+	}
+	return ""
+}
+
+func isSHA256Hex(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
 }
 
 // extractBinary extrai o binário do arquivo tar.gz

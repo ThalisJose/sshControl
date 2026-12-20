@@ -37,6 +37,11 @@ var (
 
 	// Flag do comando tunnel
 	tunnelPort int
+
+	// Flags do comando mcp
+	mcpAuditLog     string
+	mcpApprovalFile string
+	mcpKnownHosts   string
 )
 
 var rootCmd = &cobra.Command{
@@ -72,6 +77,39 @@ atualiza automaticamente o binário para a versão mais recente.`,
 	Example: `  # Verifica e atualiza para a versão mais recente
   sc update`,
 	Run: runUpdate,
+}
+
+var mcpCmd = &cobra.Command{
+	Use:   "mcp",
+	Short: "Servidor MCP restrito (stdio) para agentes de IA",
+	Long: `Sobe o servidor MCP do sshControl via stdio, para agentes de IA
+acessarem hosts sem ver senha, chave, IP ou usuário: só apelidos e
+ferramentas fechadas (list_hosts, run_readonly, run_approved).
+
+A política fica no bloco 'mcp:' do config.yaml, por tag do host:
+  mcp:
+    groups:
+      laboratorio: {mode: readwrite-approved}
+      producao: {mode: readonly}
+Sem política, o host nasce denied e invisível. Leitura só pela allowlist
+(uptime, df, free, hostname, systemctl-status, journalctl-tail). Escrita
+só ação nomeada e com aprovação fora do canal: arquivo local 0600, de uso
+único e validade curta (padrão: mcp-approval.json ao lado do config.yaml),
+ex.: {"host":"web1","action":"systemctl-restart","service":"nginx",
+"approved_by":"voce","expires":<unix em até 10 min>}
+
+Sem senha (SCPW é ignorado), sem sudo, sem túnel, sem update e com
+verificação estrita de host key (--ignore-host-key não vale aqui: host sem
+chave cadastrada no known_hosts é recusado). Autenticação só por chave do
+config e/ou SSH agent. Toda chamada é auditada em JSONL encadeado por hash
+(padrão: mcp-audit.log ao lado do config.yaml). stdout é só o protocolo;
+logs vão para stderr. SC_MCP_TASK e SC_MCP_LLM identificam a sessão na
+auditoria. Um processo por SCCONFIG: trocar de ambiente é outro processo.`,
+	Example: `  # O agente MCP sobe o processo; uso manual é só para conferir a subida
+  sc mcp
+  SCCONFIG=~/.sshControl/laboratorio/config.yaml SC_MCP_TASK=diag-1 sc mcp`,
+	Args: cobra.NoArgs,
+	Run:  runMCP,
 }
 
 var manCmd = &cobra.Command{
@@ -349,7 +387,7 @@ CÓPIA DE ARQUIVOS (SFTP)
   -j, --jump <jump>   Usa jump host
   -u, --user <user>   Usa usuário específico
   -a, --ask-password  Solicita senha antes
-  -P, --env-password  Usa a senha da variável de ambiente SCPW
+  -P, --env-password  Usa a senha da variável de ambiente SCPW (INSEGURO)
 
   Exemplos:
   sc cp down webserver /var/log/app.log ./
@@ -433,7 +471,10 @@ COMANDOS ÚTEIS
   sc -s @tag1 @tag2         Lista servidores que possuem todas as tags
   sc -s @users              Lista apenas os usuários com seus índices
   sc -V, sc --version       Exibe versão do sshControl
-  sc update                 Atualiza para versão mais recente
+  sc update                 Atualiza para versão mais recente (verifica o
+                            checksum SHA-256 da release; sem checksum, recusa)
+  sc mcp                    Servidor MCP restrito via stdio para agentes
+                            de IA (veja sc mcp --help)
   sc cp                     Copia arquivos via SFTP (veja sc cp --help)
   sc port-forward           Encaminha porta local para remota (veja sc port-forward --help)
   sc tunnel                 Proxy SOCKS5 local via jump host (veja sc tunnel --help)
@@ -450,7 +491,7 @@ FLAGS DISPONÍVEIS
   -s, --servers             Lista usuários, jump hosts e servidores (use @tag ou @users)
   -p, --proxy               Habilita proxy reverso
   -a, --ask-password        Solicita senha antes de conectar
-  -P, --env-password        Usa a senha da variável de ambiente SCPW
+  -P, --env-password        Usa a senha da variável de ambiente SCPW (INSEGURO)
   -i, --ignore-host-key     Ignora chave SSH divergente somente nesta execução
   -v, --verbose             Modo debug (informações detalhadas da conexão)
   -V, --version             Exibe versão
@@ -484,6 +525,27 @@ AUTENTICAÇÃO
     sc -P -c "df -h" -l @web
   Tem precedência sobre -a. Se SCPW não estiver definida (ou vazia),
   a execução é interrompida com erro.
+  ⚠️  SCPW é INSEGURO: a senha fica visível no ambiente do processo
+  (outros processos do mesmo usuário podem lê-la, ex.: /proc no Linux, e
+  ela vaza fácil para histórico de shell, logs e CI). Prefira chave SSH
+  ou SSH agent; use -P só em automação descartável, com senha de secret
+  e vida curta. O 'sc mcp' nunca usa SCPW.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+SERVIDOR MCP RESTRITO (sc mcp)
+  Para agentes de IA acessarem hosts sem ver senha, chave, IP ou usuário:
+  só apelidos e ferramentas fechadas (list_hosts, run_readonly,
+  run_approved), via stdio. Política por tag no bloco mcp: do config.yaml
+  (denied é o padrão invisível; readonly só lê pela allowlist;
+  readwrite-approved escreve ação nomeada só com aprovação fora do canal,
+  arquivo local 0600 de uso único e validade curta). Sem SCPW, sem sudo,
+  sem túnel, sem update, host key sempre estrita, auditoria JSONL
+  encadeada por hash. Detalhes: sc mcp --help.
+
+  A checagem de atualização em background pode ser desligada com
+  SC_NO_UPDATE_CHECK=1 ou disable_update_check: true no config
+  (o 'sc update' explícito continua funcionando).
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -498,6 +560,7 @@ MAIS INFORMAÇÕES
 func init() {
 	rootCmd.PersistentFlags().BoolVarP(&ignoreHostKey, "ignore-host-key", "i", false, "Ignora chave SSH divergente nesta execução, mantendo known_hosts")
 	rootCmd.AddCommand(updateCmd)
+	rootCmd.AddCommand(mcpCmd)
 	rootCmd.AddCommand(manCmd)
 	rootCmd.AddCommand(cpCmd)
 	rootCmd.AddCommand(pfCmd)
@@ -515,7 +578,7 @@ func init() {
 	rootCmd.Flags().BoolVarP(&showVersion, "version", "V", false, "Exibe a versão do sshControl")
 	rootCmd.Flags().BoolVarP(&proxyEnabled, "proxy", "p", false, "Habilita tunnel SSH reverso para compartilhar proxy")
 	rootCmd.Flags().BoolVarP(&askPassword, "ask-password", "a", false, "Solicita senha antes de tentar autenticação (útil para automações)")
-	rootCmd.Flags().BoolVarP(&envPassword, "env-password", "P", false, "Usa a senha da variável de ambiente SCPW (sem prompt)")
+	rootCmd.Flags().BoolVarP(&envPassword, "env-password", "P", false, "Usa a senha da variável de ambiente SCPW (sem prompt; INSEGURO: senha visível no ambiente do processo)")
 	rootCmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Modo debug: exibe informações detalhadas da conexão")
 
 	// Flags do comando cp (persistentes para down e up)
@@ -523,7 +586,7 @@ func init() {
 	cpCmd.PersistentFlags().StringVarP(&username, "user", "u", "", "Usuário da configuração a ser usado (nome ou índice)")
 	cpCmd.PersistentFlags().StringVarP(&jumpHost, "jump", "j", "", "Jump host a usar (nome ou índice)")
 	cpCmd.PersistentFlags().BoolVarP(&askPassword, "ask-password", "a", false, "Solicita senha antes de tentar autenticação")
-	cpCmd.PersistentFlags().BoolVarP(&envPassword, "env-password", "P", false, "Usa a senha da variável de ambiente SCPW (sem prompt)")
+	cpCmd.PersistentFlags().BoolVarP(&envPassword, "env-password", "P", false, "Usa a senha da variável de ambiente SCPW (sem prompt; INSEGURO: senha visível no ambiente do processo)")
 	cpCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Modo debug: exibe informações detalhadas da conexão")
 
 	// Flag específica do upload para múltiplos hosts
@@ -533,7 +596,7 @@ func init() {
 	pfCmd.Flags().StringVarP(&username, "user", "u", "", "Usuário da configuração a ser usado (nome ou índice)")
 	pfCmd.Flags().StringVarP(&jumpHost, "jump", "j", "", "Jump host a usar (nome ou índice)")
 	pfCmd.Flags().BoolVarP(&askPassword, "ask-password", "a", false, "Solicita senha antes de tentar autenticação")
-	pfCmd.Flags().BoolVarP(&envPassword, "env-password", "P", false, "Usa a senha da variável de ambiente SCPW (sem prompt)")
+	pfCmd.Flags().BoolVarP(&envPassword, "env-password", "P", false, "Usa a senha da variável de ambiente SCPW (sem prompt; INSEGURO: senha visível no ambiente do processo)")
 	pfCmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Modo debug: exibe informações detalhadas da conexão")
 
 	// Flags do comando tunnel
@@ -541,15 +604,63 @@ func init() {
 	tunnelCmd.Flags().StringVarP(&username, "user", "u", "", "Usuário da configuração a ser usado (nome ou índice). Padrão: usuário do jump host")
 	tunnelCmd.Flags().IntVar(&tunnelPort, "port", cmd.DefaultSOCKSPort, "Porta local do proxy SOCKS5 (sobrepõe local_port_socks do jump host)")
 	tunnelCmd.Flags().BoolVarP(&askPassword, "ask-password", "a", false, "Solicita senha antes de tentar autenticação")
-	tunnelCmd.Flags().BoolVarP(&envPassword, "env-password", "P", false, "Usa a senha da variável de ambiente SCPW (sem prompt)")
+	tunnelCmd.Flags().BoolVarP(&envPassword, "env-password", "P", false, "Usa a senha da variável de ambiente SCPW (sem prompt; INSEGURO: senha visível no ambiente do processo)")
 	tunnelCmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Roda em foreground exibindo o tráfego e detalhes da conexão")
 	tunnelStopCmd.Flags().StringVarP(&jumpHost, "jump", "j", "", "Jump host do tunnel a encerrar (nome ou índice)")
+
+	// Flags do comando mcp (sobrescrevem env e bloco mcp: do config)
+	mcpCmd.Flags().StringVar(&mcpAuditLog, "audit-log", "", "Arquivo JSONL de auditoria (padrão: mcp-audit.log ao lado do config.yaml)")
+	mcpCmd.Flags().StringVar(&mcpApprovalFile, "approval-file", "", "Arquivo local de aprovação fora do canal, 0600 (padrão: mcp-approval.json ao lado do config.yaml)")
+	mcpCmd.Flags().StringVar(&mcpKnownHosts, "known-hosts", "", "Arquivo known_hosts em modo estrito (padrão: ~/.ssh/known_hosts)")
+}
+
+// runMCP sobe o servidor MCP restrito. Diferente dos demais comandos, não
+// cria config de exemplo, não migra config e não checa atualização: stdout
+// é só o protocolo e o processo não pode inventar acesso.
+func runMCP(cobraCmd *cobra.Command, args []string) {
+	if ignoreHostKey {
+		fmt.Fprintf(os.Stderr, "⚠️  Aviso: --ignore-host-key não vale no 'sc mcp'; a verificação de host key é sempre estrita.\n")
+	}
+	configPath, err := config.GetConfigPath()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Erro ao resolver configuração: %v\n", err)
+		os.Exit(1)
+	}
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Erro ao carregar %s: %v\n", configPath, err)
+		fmt.Fprintf(os.Stderr, "O 'sc mcp' não cria config de exemplo; cadastre hosts e o bloco mcp: no uso pessoal antes.\n")
+		os.Exit(1)
+	}
+	server, err := cmd.NewMCPServer(cfg, configPath, cmd.MCPServerOptions{
+		Version: version, AuditLog: mcpAuditLog,
+		ApprovalFile: mcpApprovalFile, KnownHosts: mcpKnownHosts,
+		Stderr: os.Stderr,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Erro ao subir o servidor MCP: %v\n", err)
+		os.Exit(1)
+	}
+	// Ferramentas Kubernetes (cmd/mcp_k8s.go) no mesmo servidor, mesma
+	// auditoria encadeada e mesmo arquivo de aprovação. Política k8s
+	// ausente não é erro: sobe sem contextos (tudo negado/invisível).
+	k8sService, err := cmd.NewMCPK8sServiceFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Erro ao carregar a política Kubernetes do MCP: %v\n", err)
+		os.Exit(1)
+	}
+	k8sService.Auditor = server.K8sAuditor()
+	k8sService.ApprovalPath = server.ApprovalPath()
+	server.SetK8sService(k8sService)
+	cmd.RegisterMCPK8sTools(server, k8sService)
+	fmt.Fprintf(os.Stderr, "sc mcp pronto (stdio): política do bloco mcp: de %s; stdout reservado ao protocolo.\n", configPath)
+	if err := server.Serve(os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "Erro no servidor MCP: %v\n", err)
+		os.Exit(1)
+	}
 }
 
 func runCommand(cobraCmd *cobra.Command, args []string) {
-	// Inicia verificação de atualizações em background (não bloqueante)
-	updateResultChan := checkForUpdatesBackground(version)
-
 	// Se a flag -V foi usada, exibe a versão e sai
 	if showVersion {
 		fmt.Printf("sshControl (sc) versão %s\n", version)
@@ -572,6 +683,10 @@ func runCommand(cobraCmd *cobra.Command, args []string) {
 		fmt.Fprintf(os.Stderr, "Verifique se o arquivo está no formato correto.\n")
 		os.Exit(1)
 	}
+
+	// Verificação de atualizações em background (não bloqueante), com
+	// opt-out por SC_NO_UPDATE_CHECK ou disable_update_check no config.
+	updateResultChan := checkForUpdatesBackground(version, cfg.Config.DisableUpdateCheck)
 
 	// Se a flag -s foi usada, lista os servidores e sai
 	// Se houver um argumento adicional com @tag, usa como filtro de tag
@@ -729,9 +844,28 @@ type updateCheckResult struct {
 	hasUpdate bool
 }
 
+// updateCheckDisabled indica o opt-out da checagem em background:
+// SC_NO_UPDATE_CHECK definida (exceto 0/false/no) ou
+// disable_update_check: true no config. Não afeta o 'sc update' explícito.
+func updateCheckDisabled(disableInConfig bool) bool {
+	if disableInConfig {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("SC_NO_UPDATE_CHECK"))) {
+	case "", "0", "false", "no", "nao", "não":
+		return false
+	default:
+		return true
+	}
+}
+
 // checkForUpdatesBackground inicia verificação de atualizações em background
-// Retorna um canal que receberá o resultado (ou nil após timeout)
-func checkForUpdatesBackground(currentVersion string) <-chan *updateCheckResult {
+// Retorna um canal que receberá o resultado (ou nil após timeout).
+// Com o opt-out ativo, retorna nil sem nenhuma chamada de rede.
+func checkForUpdatesBackground(currentVersion string, disableInConfig ...bool) <-chan *updateCheckResult {
+	if updateCheckDisabled(len(disableInConfig) > 0 && disableInConfig[0]) {
+		return nil
+	}
 	resultChan := make(chan *updateCheckResult, 1)
 
 	go func() {

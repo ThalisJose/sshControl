@@ -39,13 +39,140 @@ func (j *JumpHost) HasRoutes() bool {
 
 // Config representa a seção de configuração global
 type Config struct {
-	DefaultUser  string     `yaml:"default_user"`
-	AutoCreate   bool       `yaml:"auto_create"`    // Se true, salva hosts não cadastrados automaticamente
-	DirCpDefault string     `yaml:"dir_cp_default"` // Diretório padrão para downloads (ex: ~/sshControl)
-	User         []User     `yaml:"users"`
-	JumpHosts    []JumpHost `yaml:"jump_hosts"`
-	Proxy        string     `yaml:"proxy"`      // IP:PORT do proxy (ex: 10.0.230.100:8080)
-	ProxyPort    int        `yaml:"proxy_port"` // Porta local no host remoto (ex: 9999)
+	DefaultUser        string     `yaml:"default_user"`
+	AutoCreate         bool       `yaml:"auto_create"`          // Se true, salva hosts não cadastrados automaticamente
+	DirCpDefault       string     `yaml:"dir_cp_default"`       // Diretório padrão para downloads (ex: ~/sshControl)
+	DisableUpdateCheck bool       `yaml:"disable_update_check"` // Se true, desliga a checagem de atualização em background (não afeta 'sc update')
+	User               []User     `yaml:"users"`
+	JumpHosts          []JumpHost `yaml:"jump_hosts"`
+	Proxy              string     `yaml:"proxy"`      // IP:PORT do proxy (ex: 10.0.230.100:8080)
+	ProxyPort          int        `yaml:"proxy_port"` // Porta local no host remoto (ex: 9999)
+}
+
+// Modos de acesso do servidor MCP ('sc mcp') por grupo/tag de hosts.
+// Host sem grupo com política nasce negado e invisível para o agente.
+const (
+	// MCPModeDenied nega qualquer acesso MCP ao host (e o esconde de list_hosts).
+	MCPModeDenied = "denied"
+	// MCPModeReadonly permite apenas as ações de leitura da allowlist.
+	MCPModeReadonly = "readonly"
+	// MCPModeReadwriteApproved permite leitura e escrita nomeada com
+	// aprovação humana fora do canal MCP, de uso único e validade curta.
+	MCPModeReadwriteApproved = "readwrite-approved"
+)
+
+// Categorias de template do 'sc mcp'. Template é finalidade nomeada com
+// comandos/ações fixos; o agente escolhe o template, nunca o comando.
+const (
+	MCPCategoriaAnalise     = "analise"
+	MCPCategoriaDiagnostico = "diagnostico"
+	MCPCategoriaImplantacao = "implantacao"
+	MCPCategoriaAtualizacao = "atualizacao"
+	MCPCategoriaManutencao  = "manutencao"
+)
+
+// Níveis de acesso dos templates: 1 leitura, 2 leitura sensível (logs),
+// 3 escrita com aprovação fora do canal, 4 escrita crítica com aprovação
+// reforçada (confirmação exata no arquivo de aprovação).
+const (
+	MCPNivelLeitura         = 1
+	MCPNivelLeituraSensivel = 2
+	MCPNivelEscritaAprovada = 3
+	MCPNivelEscritaCritica  = 4
+)
+
+// MCPGroupPolicy é a política de um grupo (tag) de hosts no 'sc mcp'.
+type MCPGroupPolicy struct {
+	Mode string `yaml:"mode"` // denied | readonly | readwrite-approved
+	// MaxLevel é o teto de nível de template do grupo (1-4). Zero usa o
+	// padrão do modo: readonly até 2, readwrite-approved até 3. Nível 4
+	// só com max_level: 4 explícito em grupo readwrite-approved nomeado.
+	MaxLevel int `yaml:"max_level,omitempty"`
+	// Templates, quando presente, é a lista fechada de templates do grupo.
+	Templates []string `yaml:"templates,omitempty"`
+	// Categories, quando presente, limita as categorias permitidas.
+	Categories []string `yaml:"categories,omitempty"`
+}
+
+// MCPPolicy é a política efetiva de um host, já combinando as tags dele
+// pelo lado mais restritivo.
+type MCPPolicy struct {
+	Mode       string
+	MaxLevel   int
+	Templates  []string // vazio = sem lista fechada (vale nível/categoria)
+	Categories []string // vazio = todas as categorias até o nível máximo
+}
+
+// MCPConfig é o bloco 'mcp:' do config.yaml: política e limites do
+// servidor MCP restrito. Sem este bloco (ou sem grupo para a tag do host),
+// nenhum host é acessível pelo MCP.
+type MCPConfig struct {
+	// Groups mapeia tag do host -> política. Se o host tiver várias tags
+	// com política, vale o modo mais restritivo.
+	Groups map[string]MCPGroupPolicy `yaml:"groups,omitempty"`
+	// User fixa o usuário SSH do caminho MCP (padrão: default_user).
+	User string `yaml:"user,omitempty"`
+	// JumpHost, opcional, é o nome do jump host usado por todas as
+	// conexões MCP (o agente não escolhe jump host).
+	JumpHost string `yaml:"jump_host,omitempty"`
+	// AuditLog é o JSONL de auditoria encadeado por hash
+	// (padrão: mcp-audit.log ao lado do config.yaml).
+	AuditLog string `yaml:"audit_log,omitempty"`
+	// ApprovalFile é o arquivo de aprovação fora do canal, 0600, uso único
+	// (padrão: mcp-approval.json ao lado do config.yaml).
+	ApprovalFile string `yaml:"approval_file,omitempty"`
+	// KnownHosts é o arquivo de chaves conhecidas, sempre em modo estrito
+	// no MCP (padrão: ~/.ssh/known_hosts).
+	KnownHosts string `yaml:"known_hosts,omitempty"`
+	// TimeoutSeconds é o teto de cada comando remoto (padrão: 30).
+	TimeoutSeconds int `yaml:"timeout_s,omitempty"`
+	// MaxOutputBytes é o teto da saída devolvida ao agente (padrão: 32768).
+	MaxOutputBytes int `yaml:"max_output_bytes,omitempty"`
+	// ApprovalTTLSeconds é a validade máxima aceita de uma aprovação
+	// (padrão: 600, teto: 3600).
+	ApprovalTTLSeconds int `yaml:"approval_ttl_s,omitempty"`
+	// Cicd são os ambientes GitLab/Harbor/Argo CD acessíveis pelos
+	// templates CI/CD, pelo nome público. Sem ambiente declarado, nenhum
+	// template CI/CD executa. Endpoint e credencial ficam só aqui/no
+	// ambiente do processo; o agente vê nome do ambiente e escopo.
+	Cicd []MCPCicdAmbiente `yaml:"cicd,omitempty"`
+}
+
+// MCPCicdServico liga um serviço (gitlab/harbor/argocd) ao endpoint do
+// ambiente e à credencial que só o processo alcança: variável de ambiente
+// (token_env) ou arquivo 0600 (token_file), nunca valor no config nem no
+// contexto do agente. Escopos é a lista fechada de projetos/apps que o
+// agente pode consultar; vazia = nada acessível (fail closed).
+type MCPCicdServico struct {
+	Endpoint  string   `yaml:"endpoint"`
+	TokenEnv  string   `yaml:"token_env,omitempty"`
+	TokenFile string   `yaml:"token_file,omitempty"`
+	Escopos   []string `yaml:"escopos,omitempty"`
+}
+
+// MCPCicdAmbiente é um ambiente CI/CD (laboratorio, producao...) com a
+// mesma política dos grupos: modo, nível máximo, templates e categorias.
+// Ambiente de produção (nome prod/producao/production) é sempre readonly,
+// mesmo se o arquivo disser o contrário.
+type MCPCicdAmbiente struct {
+	Name       string         `yaml:"name"`
+	Mode       string         `yaml:"mode"` // denied | readonly | readwrite-approved
+	MaxLevel   int            `yaml:"max_level,omitempty"`
+	Templates  []string       `yaml:"templates,omitempty"`
+	Categories []string       `yaml:"categories,omitempty"`
+	GitLab     MCPCicdServico `yaml:"gitlab,omitempty"`
+	Harbor     MCPCicdServico `yaml:"harbor,omitempty"`
+	ArgoCD     MCPCicdServico `yaml:"argocd,omitempty"`
+}
+
+// MCPCicdAmbientePorNome resolve o ambiente pelo nome público.
+func (c *ConfigFile) MCPCicdAmbientePorNome(nome string) (MCPCicdAmbiente, bool) {
+	for _, ambiente := range c.MCP.Cicd {
+		if strings.EqualFold(ambiente.Name, nome) {
+			return ambiente, true
+		}
+	}
+	return MCPCicdAmbiente{}, false
 }
 
 // Host representa um host SSH
@@ -58,8 +185,184 @@ type Host struct {
 
 // ConfigFile representa a estrutura completa do arquivo YAML
 type ConfigFile struct {
-	Config Config `yaml:"config"`
-	Hosts  []Host `yaml:"hosts"`
+	Config Config    `yaml:"config"`
+	MCP    MCPConfig `yaml:"mcp,omitempty"`
+	Hosts  []Host    `yaml:"hosts"`
+}
+
+// MCPModeForHost resolve o modo MCP de um host a partir das tags dele.
+// Sem tag com política (ou com modo desconhecido) o host é negado.
+// Com várias tags com política, vale o modo mais restritivo:
+// denied < readonly < readwrite-approved.
+func (c *ConfigFile) MCPModeForHost(host Host) string {
+	mode := ""
+	for _, tag := range host.Tags {
+		policy, ok := c.MCP.Groups[tag]
+		if !ok {
+			// A comparação de tags do restante do sc ignora maiúsculas.
+			for group, candidate := range c.MCP.Groups {
+				if strings.EqualFold(group, tag) {
+					policy, ok = candidate, true
+					break
+				}
+			}
+		}
+		if !ok {
+			continue
+		}
+		switch policy.Mode {
+		case MCPModeDenied:
+			return MCPModeDenied
+		case MCPModeReadonly:
+			mode = MCPModeReadonly
+		case MCPModeReadwriteApproved:
+			if mode == "" {
+				mode = MCPModeReadwriteApproved
+			}
+		default:
+			// Modo desconhecido (typo no config) não vira permissão.
+			return MCPModeDenied
+		}
+	}
+	if mode == "" {
+		return MCPModeDenied
+	}
+	return mode
+}
+
+// MCPPolicyForHost combina as políticas das tags do host pelo lado mais
+// restritivo: modo mais fechado, menor nível máximo, interseção das listas
+// de templates/categorias declaradas. Sem política, denied nível 0.
+func (c *ConfigFile) MCPPolicyForHost(host Host) MCPPolicy {
+	mode := c.MCPModeForHost(host)
+	if mode == MCPModeDenied {
+		return MCPPolicy{Mode: MCPModeDenied}
+	}
+	maxLevel := MCPNivelEscritaCritica
+	var templates, categories []string
+	templatesDeclarados, categoriesDeclaradas := false, false
+	for _, tag := range host.Tags {
+		policy, ok := c.mcpGroupPolicy(tag)
+		if !ok {
+			continue
+		}
+		// Teto efetivo do grupo: explícito, ou padrão do modo dele.
+		// Nível 4 só com max_level: 4 em grupo de escrita.
+		teto := policy.MaxLevel
+		if teto == 0 {
+			if policy.Mode == MCPModeReadwriteApproved {
+				teto = MCPNivelEscritaAprovada
+			} else {
+				teto = MCPNivelLeituraSensivel
+			}
+		}
+		if policy.Mode != MCPModeReadwriteApproved && teto > MCPNivelLeituraSensivel {
+			teto = MCPNivelLeituraSensivel
+		}
+		if teto < maxLevel {
+			maxLevel = teto
+		}
+		if len(policy.Templates) > 0 {
+			if !templatesDeclarados {
+				templates, templatesDeclarados = policy.Templates, true
+			} else {
+				templates = intersectStrings(templates, policy.Templates)
+			}
+		}
+		if len(policy.Categories) > 0 {
+			if !categoriesDeclaradas {
+				categories, categoriesDeclaradas = policy.Categories, true
+			} else {
+				categories = intersectStrings(categories, policy.Categories)
+			}
+		}
+	}
+	if mode == MCPModeReadonly && maxLevel > MCPNivelLeituraSensivel {
+		maxLevel = MCPNivelLeituraSensivel
+	}
+	return MCPPolicy{Mode: mode, MaxLevel: maxLevel, Templates: templates, Categories: categories}
+}
+
+func (c *ConfigFile) mcpGroupPolicy(tag string) (MCPGroupPolicy, bool) {
+	if policy, ok := c.MCP.Groups[tag]; ok {
+		return policy, true
+	}
+	for group, policy := range c.MCP.Groups {
+		if strings.EqualFold(group, tag) {
+			return policy, true
+		}
+	}
+	return MCPGroupPolicy{}, false
+}
+
+func intersectStrings(a, b []string) []string {
+	set := map[string]bool{}
+	for _, v := range b {
+		set[v] = true
+	}
+	out := []string{}
+	for _, v := range a {
+		if set[v] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// ValidateMCPGroups confere os modos declarados no bloco mcp, para um
+// typo no config aparecer na subida do servidor em vez de negar em silêncio.
+func (c *ConfigFile) ValidateMCPGroups() error {
+	for group, policy := range c.MCP.Groups {
+		switch policy.Mode {
+		case MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved:
+		default:
+			return fmt.Errorf("grupo mcp %q com modo desconhecido %q (use %q, %q ou %q)",
+				group, policy.Mode, MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved)
+		}
+		if policy.MaxLevel < 0 || policy.MaxLevel > MCPNivelEscritaCritica {
+			return fmt.Errorf("grupo mcp %q com max_level inválido %d (use 1 a 4)", group, policy.MaxLevel)
+		}
+		for _, categoria := range policy.Categories {
+			switch categoria {
+			case MCPCategoriaAnalise, MCPCategoriaDiagnostico, MCPCategoriaImplantacao,
+				MCPCategoriaAtualizacao, MCPCategoriaManutencao:
+			default:
+				return fmt.Errorf("grupo mcp %q com categoria desconhecida %q", group, categoria)
+			}
+		}
+	}
+	for _, ambiente := range c.MCP.Cicd {
+		if strings.TrimSpace(ambiente.Name) == "" {
+			return fmt.Errorf("ambiente cicd sem name no bloco mcp")
+		}
+		switch ambiente.Mode {
+		case MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved:
+		default:
+			return fmt.Errorf("ambiente cicd %q com modo desconhecido %q (use %q, %q ou %q)",
+				ambiente.Name, ambiente.Mode, MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved)
+		}
+		if ambiente.MaxLevel < 0 || ambiente.MaxLevel > MCPNivelEscritaCritica {
+			return fmt.Errorf("ambiente cicd %q com max_level inválido %d (use 1 a 4)", ambiente.Name, ambiente.MaxLevel)
+		}
+		for _, categoria := range ambiente.Categories {
+			switch categoria {
+			case MCPCategoriaAnalise, MCPCategoriaDiagnostico, MCPCategoriaImplantacao,
+				MCPCategoriaAtualizacao, MCPCategoriaManutencao:
+			default:
+				return fmt.Errorf("ambiente cicd %q com categoria desconhecida %q", ambiente.Name, categoria)
+			}
+		}
+		for servico, cfg := range map[string]MCPCicdServico{
+			"gitlab": ambiente.GitLab, "harbor": ambiente.Harbor, "argocd": ambiente.ArgoCD,
+		} {
+			if cfg.Endpoint != "" && !strings.HasPrefix(cfg.Endpoint, "https://") &&
+				!strings.HasPrefix(cfg.Endpoint, "http://127.0.0.1") &&
+				!strings.HasPrefix(cfg.Endpoint, "http://localhost") {
+				return fmt.Errorf("ambiente cicd %q serviço %s com endpoint sem https", ambiente.Name, servico)
+			}
+		}
+	}
+	return nil
 }
 
 // LoadConfig carrega o arquivo de configuração YAML
