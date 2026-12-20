@@ -112,8 +112,9 @@ func TestTemplateEscritaComAprovacaoUmaVez(t *testing.T) {
 	if payload, isError := chamarFerramenta(t, server, "run_template", args); !isError {
 		t.Fatalf("reuso de aprovação deveria negar: %v", payload)
 	}
-	if len(*comandos) != 1 {
-		t.Fatalf("deveria ter executado uma vez: %v", *comandos)
+	// restart + is-active, uma única vez cada (reuso negado acima).
+	if len(*comandos) != 2 || !strings.Contains((*comandos)[1], "is-active") {
+		t.Fatalf("deveria ter executado restart+is-active uma vez: %v", *comandos)
 	}
 }
 
@@ -185,7 +186,7 @@ func TestTemplateK8sNivel4ExigeReforcadaEDryRun(t *testing.T) {
 	server, runner, _ := servidorComK8sTeste(t)
 	// Laboratório padrão vai até 3: nível 4 negado.
 	payload, isError := chamarFerramenta(t, server, "run_template", map[string]any{
-		"template": "atualizar-namespace", "context": "lab", "namespace": "laboratorio",
+		"template": "atualizar-imagem-deploy", "context": "lab", "namespace": "laboratorio",
 		"params": map[string]any{"deployment": "web", "container": "web", "imagem": "app:2.0"},
 	})
 	if !isError {
@@ -200,29 +201,30 @@ func TestTemplateK8sNivel4ExigeReforcadaEDryRun(t *testing.T) {
 	svc.Config.Contexts[0] = ctx
 
 	args := map[string]any{
-		"template": "atualizar-namespace", "context": "lab", "namespace": "laboratorio",
+		"template": "atualizar-imagem-deploy", "context": "lab", "namespace": "laboratorio",
 		"params": map[string]any{"deployment": "web", "container": "web", "imagem": "app:2.0"},
 	}
 	escreverAprovacaoTemplate(t, server.approvalPath, map[string]any{
 		"context": "lab", "namespace": "laboratorio",
-		"template": "atualizar-namespace", "name": "web",
+		"template": "atualizar-imagem-deploy", "name": "web",
 	})
 	if payload, isError := chamarFerramenta(t, server, "run_template", args); !isError {
 		t.Fatalf("nível 4 sem confirmacao deveria negar: %v", payload)
 	}
 	escreverAprovacaoTemplate(t, server.approvalPath, map[string]any{
 		"context": "lab", "namespace": "laboratorio",
-		"template": "atualizar-namespace", "name": "web",
-		"confirmacao": "atualizar-namespace:laboratorio/web",
+		"template": "atualizar-imagem-deploy", "name": "web",
+		"confirmacao": "atualizar-imagem-deploy:laboratorio/web",
 	})
 	payload, isError = chamarFerramenta(t, server, "run_template", args)
 	if isError {
 		t.Fatalf("nível 4 com reforçada deveria executar: %v", payload)
 	}
-	// Dry-run antes da escrita, nessa ordem.
-	if len(runner.calls) != 2 || !strings.Contains(strings.Join(runner.calls[0], " "), "--dry-run=server") ||
-		strings.Contains(strings.Join(runner.calls[1], " "), "--dry-run") {
-		t.Fatalf("ordem dry-run/escrita errada: %v", runner.calls)
+	// Dry-run antes da escrita e rollout status depois, nessa ordem.
+	if len(runner.calls) != 3 || !strings.Contains(strings.Join(runner.calls[0], " "), "--dry-run=server") ||
+		strings.Contains(strings.Join(runner.calls[1], " "), "--dry-run") ||
+		!strings.Contains(strings.Join(runner.calls[2], " "), "rollout status") {
+		t.Fatalf("ordem dry-run/escrita/rollout errada: %v", runner.calls)
 	}
 	// Injeção na imagem é negada antes de qualquer chamada.
 	antes := len(runner.calls)

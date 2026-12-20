@@ -60,22 +60,24 @@ type MCPTemplate struct {
 
 // MCPTemplates é o catálogo inicial. Ordem estável para list_templates.
 func MCPTemplates() []MCPTemplate {
-	return []MCPTemplate{
+	return append([]MCPTemplate{
 		// --- Ubuntu/host (ssh) ---
 		{
 			Nome: "saude-host", Categoria: config.MCPCategoriaAnalise, Nivel: 1, Alvo: "ssh",
-			Descricao: "Saúde geral do host: nome, uptime, memória e disco raiz",
+			Descricao: "Saúde geral do host: nome, uptime, carga, memória, disco raiz e top 5 processos por memória",
 			Timeout:   30 * time.Second,
 			comandosSSH: func(map[string]any) ([]string, error) {
-				return []string{"hostname", "uptime", "free -h", "df -h /"}, nil
+				return []string{"hostname", "uptime", "cat /proc/loadavg", "free -h", "df -h /",
+					"ps -eo pid,comm,%mem,%cpu --sort=-%mem | head -n 6"}, nil
 			},
 		},
 		{
 			Nome: "disco-memoria", Categoria: config.MCPCategoriaAnalise, Nivel: 1, Alvo: "ssh",
-			Descricao: "Uso de disco e memória do host",
+			Descricao: "Uso de disco (filesystems reais), inodes e memória do host",
 			Timeout:   30 * time.Second,
 			comandosSSH: func(map[string]any) ([]string, error) {
-				return []string{"df -h", "free -h"}, nil
+				return []string{"df -h -x tmpfs -x devtmpfs -x squashfs -x overlay",
+					"df -i -x tmpfs -x devtmpfs -x squashfs -x overlay", "free -h"}, nil
 			},
 		},
 		{
@@ -87,12 +89,30 @@ func MCPTemplates() []MCPTemplate {
 			},
 		},
 		{
+			Nome: "status-servico", Categoria: config.MCPCategoriaDiagnostico, Nivel: 1, Alvo: "ssh",
+			Descricao: "Estado de um serviço systemd nomeado, sem abrir log",
+			Timeout:   30 * time.Second,
+			Params: []MCPTemplateParam{
+				{Nome: "service", Tipo: "string", Obrigatorio: true, Descricao: "serviço systemd"},
+			},
+			comandosSSH: func(params map[string]any) ([]string, error) {
+				service, err := mcpServiceArg(params, "service", true)
+				if err != nil {
+					return nil, err
+				}
+				return []string{"systemctl status " + service + " --no-pager -n 0",
+					"systemctl is-active " + service}, nil
+			},
+		},
+		{
 			Nome: "logs-recentes", Categoria: config.MCPCategoriaDiagnostico, Nivel: 2, Alvo: "ssh",
 			Descricao: "Fim do journal do host ou de uma unidade (leitura sensível)",
 			Timeout:   30 * time.Second,
 			Params: []MCPTemplateParam{
 				{Nome: "unit", Tipo: "string", Descricao: "unidade systemd (opcional)"},
 				{Nome: "lines", Tipo: "inteiro", Minimo: 1, Maximo: mcpMaxJournalLines, Padrao: 50, Descricao: "linhas finais"},
+				{Nome: "since", Tipo: "string", Descricao: "janela do journal: 15min, 1h, 6h, 24h ou 7d (opcional)"},
+				{Nome: "prioridade", Tipo: "string", Descricao: "prioridade mínima: emerg, alert, crit, err, warning, notice, info ou debug (opcional)"},
 			},
 			comandosSSH: func(params map[string]any) ([]string, error) {
 				unit, err := mcpServiceArg(params, "unit", false)
@@ -103,12 +123,25 @@ func MCPTemplates() []MCPTemplate {
 				if unit != "" {
 					comando += " -u " + unit
 				}
+				if since, presente := params["since"].(string); presente {
+					janela, ok := mcpJournalSince[since]
+					if !ok {
+						return nil, fmt.Errorf("parâmetro since inválido (use 15min, 1h, 6h, 24h ou 7d)")
+					}
+					comando += " --since " + janela
+				}
+				if prioridade, presente := params["prioridade"].(string); presente {
+					if !mcpJournalPrioridades[prioridade] {
+						return nil, fmt.Errorf("parâmetro prioridade inválido (use emerg, alert, crit, err, warning, notice, info ou debug)")
+					}
+					comando += " -p " + prioridade
+				}
 				return []string{comando}, nil
 			},
 		},
 		{
 			Nome: "reiniciar-servico", Categoria: config.MCPCategoriaManutencao, Nivel: 3, Alvo: "ssh",
-			Descricao: "Reinicia um serviço systemd nomeado (escrita aprovada, sem sudo)",
+			Descricao: "Reinicia um serviço systemd nomeado e confere is-active depois (escrita aprovada, sem sudo)",
 			Timeout:   60 * time.Second,
 			Params: []MCPTemplateParam{
 				{Nome: "service", Tipo: "string", Obrigatorio: true, Descricao: "serviço systemd"},
@@ -118,14 +151,14 @@ func MCPTemplates() []MCPTemplate {
 				if err != nil {
 					return nil, err
 				}
-				return []string{"systemctl restart " + service}, nil
+				return []string{"systemctl restart " + service, "systemctl is-active " + service}, nil
 			},
 		},
 		// --- Kubernetes ---
 		{
 			Nome: "saude-deploy", Categoria: config.MCPCategoriaAnalise, Nivel: 1, Alvo: "k8s",
-			Descricao: "Saúde de um deployment: estado, réplicas e rollout",
-			Timeout:   30 * time.Second,
+			Descricao: "Saúde de um deployment: estado, réplicas, pods dele e rollout",
+			Timeout:   60 * time.Second,
 			Params: []MCPTemplateParam{
 				{Nome: "deployment", Tipo: "string", Obrigatorio: true, Descricao: "nome do deployment"},
 			},
@@ -137,7 +170,7 @@ func MCPTemplates() []MCPTemplate {
 		},
 		{
 			Nome: "pods-problematicos", Categoria: config.MCPCategoriaDiagnostico, Nivel: 1, Alvo: "k8s",
-			Descricao: "Pods que não estão Running no namespace",
+			Descricao: "Pods problemáticos do namespace (sem Job concluído), restarts e events de CrashLoop",
 			Timeout:   30 * time.Second,
 		},
 		{
@@ -148,6 +181,7 @@ func MCPTemplates() []MCPTemplate {
 				{Nome: "pod", Tipo: "string", Obrigatorio: true, Descricao: "nome do pod"},
 				{Nome: "container", Tipo: "string", Descricao: "container (opcional)"},
 				{Nome: "lines", Tipo: "inteiro", Minimo: 1, Maximo: mcpK8sMaxLogLines, Padrao: 200, Descricao: "linhas finais"},
+				{Nome: "previous", Tipo: "booleano", Descricao: "log da instância anterior do container que crashou (opcional)"},
 			},
 		},
 		{
@@ -176,8 +210,8 @@ func MCPTemplates() []MCPTemplate {
 			},
 		},
 		{
-			Nome: "atualizar-namespace", Categoria: config.MCPCategoriaAtualizacao, Nivel: 4, Alvo: "k8s",
-			Descricao: "Atualiza a imagem de um deployment no namespace, com dry-run antes (aprovação reforçada)",
+			Nome: "atualizar-imagem-deploy", Categoria: config.MCPCategoriaAtualizacao, Nivel: 4, Alvo: "k8s",
+			Descricao: "Atualiza a imagem de um deployment (um só, não o namespace inteiro), com dry-run e rollout status (aprovação reforçada)",
 			Timeout:   120 * time.Second,
 			Params: []MCPTemplateParam{
 				{Nome: "deployment", Tipo: "string", Obrigatorio: true, Descricao: "nome do deployment"},
@@ -185,10 +219,32 @@ func MCPTemplates() []MCPTemplate {
 				{Nome: "imagem", Tipo: "string", Obrigatorio: true, Descricao: "imagem:tag nova"},
 			},
 		},
-	}
+	}, mcpTemplatesCicd()...)
+}
+
+// mcpTemplateAliases mantém nomes antigos aceitos em run_template e na
+// política, resolvendo para o nome atual. atualizar-namespace prometia o
+// namespace inteiro e atualizava um deployment só; o nome certo é
+// atualizar-imagem-deploy. list_templates mostra só o nome atual.
+var mcpTemplateAliases = map[string]string{
+	"atualizar-namespace": "atualizar-imagem-deploy",
+}
+
+// Janelas e prioridades aceitas em logs-recentes: lista fechada, nunca
+// texto livre do agente virando argumento do journalctl.
+var mcpJournalSince = map[string]string{
+	"15min": "-15min", "1h": "-1h", "6h": "-6h", "24h": "-24h", "7d": "-7d",
+}
+
+var mcpJournalPrioridades = map[string]bool{
+	"emerg": true, "alert": true, "crit": true, "err": true,
+	"warning": true, "notice": true, "info": true, "debug": true,
 }
 
 func mcpTemplatePorNome(nome string) (MCPTemplate, bool) {
+	if atual, ok := mcpTemplateAliases[nome]; ok {
+		nome = atual
+	}
 	for _, template := range MCPTemplates() {
 		if template.Nome == nome {
 			return template, true
@@ -235,6 +291,12 @@ func validarParamsTemplate(template MCPTemplate, params map[string]any) (map[str
 				return nil, fmt.Errorf("parâmetro %s deve ficar entre %d e %d", param.Nome, param.Minimo, param.Maximo)
 			}
 			normalizados[param.Nome] = inteiro
+		case "booleano":
+			booleano, ok := valor.(bool)
+			if !ok {
+				return nil, fmt.Errorf("parâmetro %s deve ser booleano", param.Nome)
+			}
+			normalizados[param.Nome] = booleano
 		case "string":
 			texto, ok := valor.(string)
 			if !ok || strings.TrimSpace(texto) == "" {
@@ -252,13 +314,24 @@ func templatePermitido(template MCPTemplate, maxLevel int, templates, categories
 	if template.Nivel > maxLevel {
 		return fmt.Errorf("template %s é nível %d e o grupo permite até %d", template.Nome, template.Nivel, maxLevel)
 	}
-	if len(templates) > 0 && !contemString(templates, template.Nome) {
+	if len(templates) > 0 && !contemString(templates, template.Nome) &&
+		!contemAliasTemplate(templates, template.Nome) {
 		return fmt.Errorf("template %s fora da lista do grupo", template.Nome)
 	}
 	if len(categories) > 0 && !contemString(categories, template.Categoria) {
 		return fmt.Errorf("categoria %s fora da política do grupo", template.Categoria)
 	}
 	return nil
+}
+
+// contemAliasTemplate aceita nome antigo na lista da política.
+func contemAliasTemplate(lista []string, nomeAtual string) bool {
+	for _, item := range lista {
+		if mcpTemplateAliases[item] == nomeAtual {
+			return true
+		}
+	}
+	return false
 }
 
 func contemString(lista []string, valor string) bool {
@@ -284,7 +357,7 @@ func (s *MCPServer) ferramentasTemplates() []MCPTool {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"alvo":      map[string]any{"type": "string", "enum": []string{"ssh", "k8s"}},
+					"alvo":      map[string]any{"type": "string", "enum": []string{"ssh", "k8s", "gitlab", "harbor", "argocd"}},
 					"categoria": map[string]any{"type": "string", "enum": []string{"analise", "diagnostico", "implantacao", "atualizacao", "manutencao"}},
 				},
 			},
@@ -292,7 +365,7 @@ func (s *MCPServer) ferramentasTemplates() []MCPTool {
 		},
 		{
 			Name:        "run_template",
-			Description: "Executa um template nomeado do catálogo. Alvo ssh: host pelo apelido. Alvo k8s: context+namespace. Nível 3 exige aprovação fora do canal; nível 4, aprovação reforçada com confirmação exata. Sem comando livre.",
+			Description: "Executa um template nomeado do catálogo. Alvo ssh: host pelo apelido. Alvo k8s: context+namespace. Alvo gitlab/harbor/argocd: ambiente pelo nome público. Nível 3 exige aprovação fora do canal; nível 4, aprovação reforçada com confirmação exata. Sem comando livre.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -300,6 +373,7 @@ func (s *MCPServer) ferramentasTemplates() []MCPTool {
 					"host":      map[string]any{"type": "string", "description": "apelido do host (alvo ssh)"},
 					"context":   map[string]any{"type": "string", "description": "contexto público (alvo k8s)"},
 					"namespace": map[string]any{"type": "string", "description": "namespace permitido (alvo k8s)"},
+					"ambiente":  map[string]any{"type": "string", "description": "ambiente CI/CD pelo nome público (alvo gitlab/harbor/argocd)"},
 					"params":    map[string]any{"type": "object", "description": "parâmetros tipados do template"},
 				},
 				"required": []string{"template"},
@@ -359,7 +433,7 @@ func (s *MCPServer) toolRunTemplate(args map[string]any) (map[string]any, error)
 		s.auditar(record, start)
 		return nil, err
 	}
-	if err := checkUnknownArgs(args, "template", "host", "context", "namespace", "params"); err != nil {
+	if err := checkUnknownArgs(args, "template", "host", "context", "namespace", "ambiente", "params"); err != nil {
 		return negar(err)
 	}
 	nome, err := argString(args, "template", true)
@@ -382,6 +456,10 @@ func (s *MCPServer) toolRunTemplate(args map[string]any) (map[string]any, error)
 		return negar(err)
 	}
 
+	if template.Alvo == "gitlab" || template.Alvo == "harbor" || template.Alvo == "argocd" {
+		ambiente, _ := argString(args, "ambiente", false)
+		return s.runTemplateCicd(template, ambiente, params, record, start)
+	}
 	if template.Alvo == "k8s" {
 		if s.k8sService == nil {
 			return negar(errors.New("kubernetes não configurado neste servidor"))
@@ -582,7 +660,8 @@ func (s *MCPK8sService) runTemplateK8s(ctx context.Context, template MCPTemplate
 		nomeAlvo = deployment
 		passos = []passo{
 			{args: []string{"get", "deployment/" + deployment, "-n", namespace, "-o", "wide"}},
-			{args: []string{"rollout", "status", "deployment/" + deployment, "-n", namespace, "--timeout=5s"}},
+			{args: []string{"get", "pods", "-n", namespace, "-l", "app=" + deployment, "-o", "wide"}},
+			{args: []string{"rollout", "status", "deployment/" + deployment, "-n", namespace, "--timeout=30s"}},
 		}
 	case "saude-namespace":
 		passos = []passo{
@@ -590,8 +669,17 @@ func (s *MCPK8sService) runTemplateK8s(ctx context.Context, template MCPTemplate
 			{args: []string{"get", "events", "-n", namespace, "--sort-by=.lastTimestamp"}},
 		}
 	case "pods-problematicos":
+		// phase!=Running marcava Job concluído (Succeeded) como
+		// problema; Pending/Failed/Unknown + events de CrashLoop/
+		// OOMKilled/BackOff mostram o que importa, com restarts
+		// na coluna RESTARTS do -o wide.
 		passos = []passo{
-			{args: []string{"get", "pods", "-n", namespace, "--field-selector=status.phase!=Running", "-o", "wide"}},
+			{args: []string{"get", "pods", "-n", namespace,
+				"--field-selector=status.phase!=Running,status.phase!=Succeeded", "-o", "wide"}},
+			{args: []string{"get", "events", "-n", namespace,
+				"--field-selector=reason=CrashLoopBackOff", "--sort-by=.lastTimestamp"}},
+			{args: []string{"get", "events", "-n", namespace,
+				"--field-selector=reason=OOMKilled", "--sort-by=.lastTimestamp"}},
 		}
 	case "logs-pod":
 		pod := params["pod"].(string)
@@ -606,6 +694,9 @@ func (s *MCPK8sService) runTemplateK8s(ctx context.Context, template MCPTemplate
 			}
 			args = append(args, "-c", container)
 		}
+		if previous, _ := params["previous"].(bool); previous {
+			args = append(args, "--previous")
+		}
 		passos = []passo{{args: args}}
 	case "rollout-restart":
 		deployment := params["deployment"].(string)
@@ -613,15 +704,21 @@ func (s *MCPK8sService) runTemplateK8s(ctx context.Context, template MCPTemplate
 			return deny("parâmetro deployment inválido")
 		}
 		nomeAlvo = deployment
-		passos = []passo{{args: []string{"rollout", "restart", "deployment/" + deployment, "-n", namespace}, escrita: true}}
+		passos = []passo{
+			{args: []string{"rollout", "restart", "deployment/" + deployment, "-n", namespace}, escrita: true},
+			{args: []string{"rollout", "status", "deployment/" + deployment, "-n", namespace, "--timeout=60s"}},
+		}
 	case "scale-faixa":
 		deployment := params["deployment"].(string)
 		if !validK8sName(deployment) {
 			return deny("parâmetro deployment inválido")
 		}
 		nomeAlvo = deployment
-		passos = []passo{{args: []string{"scale", "deployment/" + deployment,
-			"--replicas=" + strconv.Itoa(params["replicas"].(int)), "-n", namespace}, escrita: true}}
+		passos = []passo{
+			{args: []string{"scale", "deployment/" + deployment,
+				"--replicas=" + strconv.Itoa(params["replicas"].(int)), "-n", namespace}, escrita: true},
+			{args: []string{"rollout", "status", "deployment/" + deployment, "-n", namespace, "--timeout=60s"}},
+		}
 	case "aplicar-manifesto-revisado":
 		manifesto := params["manifesto"].(string)
 		if !mcpTemplateManifestoRe.MatchString(manifesto) {
@@ -638,8 +735,9 @@ func (s *MCPK8sService) runTemplateK8s(ctx context.Context, template MCPTemplate
 		passos = []passo{
 			{args: []string{"apply", "--dry-run=server", "-f", caminho, "-n", namespace}},
 			{args: []string{"apply", "-f", caminho, "-n", namespace}, escrita: true},
+			{args: []string{"get", "pods,deployments", "-n", namespace, "-o", "wide"}},
 		}
-	case "atualizar-namespace":
+	case "atualizar-imagem-deploy":
 		deployment := params["deployment"].(string)
 		container := params["container"].(string)
 		imagem := params["imagem"].(string)
@@ -653,6 +751,7 @@ func (s *MCPK8sService) runTemplateK8s(ctx context.Context, template MCPTemplate
 		passos = []passo{
 			{args: append(append([]string{}, setImage...), "--dry-run=server")},
 			{args: setImage, escrita: true},
+			{args: []string{"rollout", "status", "deployment/" + deployment, "-n", namespace, "--timeout=60s"}},
 		}
 	default:
 		return deny("template desconhecido")

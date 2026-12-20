@@ -7,9 +7,17 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Changed
+
+- Refinamentos dos templates do `sc mcp`: `saude-host` com carga e top 5 por memória, `disco-memoria` só filesystems reais + inodes, novo `status-servico` (nível 1), `logs-recentes` com `since`/`prioridade` de lista fechada, `reiniciar-servico` confere `is-active`, `saude-deploy` lista pods do deployment com rollout de 30s, `pods-problematicos` sem Job concluído e com events de CrashLoop/OOMKilled, `logs-pod` com `previous`, escrita k8s confere `rollout status` depois e `atualizar-namespace` renomeado para `atualizar-imagem-deploy` (alias mantido)
+
 ### Added
 
-- Templates nomeados do `sc mcp` (`list_templates`/`run_template`, `cmd/mcp_templates.go`): catálogo por categoria (analise/diagnostico/implantacao/atualizacao/manutencao) e nível de acesso 1-4, parâmetros tipados/validados e comandos/ações fixos — `saude-host`, `disco-memoria`, `servicos-falhando`, `logs-recentes`, `reiniciar-servico` (ssh) e `saude-deploy`, `saude-namespace`, `pods-problematicos`, `logs-pod`, `rollout-restart`, `scale-faixa`, `aplicar-manifesto-revisado`, `atualizar-namespace` (k8s)
+- Templates CI/CD do `sc mcp` (`cmd/mcp_templates_cicd.go`): GitLab (`gitlab-pipeline-status`, `gitlab-jobs-falhando`, `gitlab-retry-pipeline` nível 3), Harbor (`harbor-repositorios`, `harbor-tags-recentes`, `harbor-vulnerabilidades` nível 2, `harbor-quota`) e Argo CD (`argocd-app-status`, `argocd-app-diff` nível 2, `argocd-historico`, `argocd-sync` nível 4), com política por ambiente em `mcp.cicd`, escopos fechados por serviço, credencial só via `token_env`/`token_file` 0600, produção sempre somente leitura, saída resumida/sanitizada e testes com mock HTTP local provando token ausente de respostas e auditoria
+
+### Added
+
+- Templates nomeados do `sc mcp` (`list_templates`/`run_template`, `cmd/mcp_templates.go`): catálogo por categoria (analise/diagnostico/implantacao/atualizacao/manutencao) e nível de acesso 1-4, parâmetros tipados/validados e comandos/ações fixos — `saude-host`, `disco-memoria`, `servicos-falhando`, `logs-recentes`, `reiniciar-servico` (ssh) e `saude-deploy`, `saude-namespace`, `pods-problematicos`, `logs-pod`, `rollout-restart`, `scale-faixa`, `aplicar-manifesto-revisado`, `atualizar-imagem-deploy` (k8s, alias antigo `atualizar-namespace` aceito)
 - Política por grupo/namespace com `max_level`, `templates` e `categories`: produção só análise nível 1-2, laboratório até 3 por padrão, nível 4 só grupo nomeado com `max_level: 4` e aprovação reforçada (confirmação exata) + dry-run antes; auditoria ganha `template`/`categoria`/`nivel`. `run_readonly`/`run_approved`/`k8s_*` mantidos por compatibilidade
 
 - Camada Kubernetes do `sc mcp` (`cmd/mcp_k8s.go`): ferramentas fechadas `k8s_list_contexts` (só nomes), `k8s_get`, `k8s_logs` e `k8s_describe` sanitizados/truncados, e `k8s_approved_action` (`rollout-restart`/`scale`) com aprovação humana fora do canal, de uso único, pronta para o servidor MCP registrar via `MCPK8sTools`/`RegisterMCPK8sTools`

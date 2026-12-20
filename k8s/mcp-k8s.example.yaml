@@ -19,7 +19,7 @@ contexts:
       laboratorio: { mode: readwrite-approved } # templates até nível 3
       leitura: { mode: readonly, categories: [analise] } # só saúde, nível 1-2
       # implantacao: { mode: readwrite-approved, max_level: 4,
-      #                templates: [aplicar-manifesto-revisado, atualizar-namespace] }
+      #                templates: [aplicar-manifesto-revisado, atualizar-imagem-deploy] }
   - name: producao
     kubeconfig: ~/.sshControl/kubeconfig-producao-readonly.yaml
     namespaces:

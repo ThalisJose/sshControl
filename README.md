@@ -1118,16 +1118,38 @@ fixos e só parâmetros tipados e validados. Categorias: `analise`,
 | `saude-host` | ssh | analise | 1 | — |
 | `disco-memoria` | ssh | analise | 1 | — |
 | `servicos-falhando` | ssh | diagnostico | 1 | — |
-| `logs-recentes` | ssh | diagnostico | 2 | `unit?`, `lines?` |
+| `status-servico` | ssh | diagnostico | 1 | `service` |
+| `logs-recentes` | ssh | diagnostico | 2 | `unit?`, `lines?`, `since?` (15min/1h/6h/24h/7d), `prioridade?` |
 | `reiniciar-servico` | ssh | manutencao | 3 | `service` |
 | `saude-deploy` | k8s | analise | 1 | `deployment` |
 | `saude-namespace` | k8s | analise | 1 | — |
 | `pods-problematicos` | k8s | diagnostico | 1 | — |
-| `logs-pod` | k8s | diagnostico | 2 | `pod`, `container?`, `lines?` |
+| `logs-pod` | k8s | diagnostico | 2 | `pod`, `container?`, `lines?`, `previous?` |
 | `rollout-restart` | k8s | implantacao | 3 | `deployment` |
 | `scale-faixa` | k8s | atualizacao | 3 | `deployment`, `replicas` |
 | `aplicar-manifesto-revisado` | k8s | implantacao | 4 | `manifesto` (nome lógico) |
-| `atualizar-namespace` | k8s | atualizacao | 4 | `deployment`, `container`, `imagem` |
+| `atualizar-imagem-deploy` | k8s | atualizacao | 4 | `deployment`, `container`, `imagem` |
+| `gitlab-pipeline-status` | gitlab | analise | 1 | `projeto`, `ref?` |
+| `gitlab-jobs-falhando` | gitlab | diagnostico | 1 | `projeto`, `pipeline` |
+| `gitlab-retry-pipeline` | gitlab | manutencao | 3 | `projeto`, `pipeline` |
+| `harbor-repositorios` | harbor | analise | 1 | `projeto` |
+| `harbor-tags-recentes` | harbor | analise | 1 | `projeto`, `repositorio` |
+| `harbor-vulnerabilidades` | harbor | diagnostico | 2 | `projeto`, `repositorio`, `referencia` |
+| `harbor-quota` | harbor | analise | 1 | `projeto` |
+| `argocd-app-status` | argocd | analise | 1 | `app` |
+| `argocd-app-diff` | argocd | diagnostico | 2 | `app` |
+| `argocd-historico` | argocd | analise | 1 | `app` |
+| `argocd-sync` | argocd | implantacao | 4 | `app` |
+
+`saude-host` inclui carga (`/proc/loadavg`) e top 5 processos por memória;
+`disco-memoria` filtra filesystems reais e inclui inodes (`df -i`);
+`reiniciar-servico` confere `is-active` depois; `saude-deploy` lista os
+pods do deployment; `pods-problematicos` não marca Job concluído e traz
+events de CrashLoop/OOMKilled; escrita k8s nível 3-4 confere
+`rollout status` depois. `atualizar-namespace` virou
+`atualizar-imagem-deploy` (atualiza um deployment, não o namespace
+inteiro); o nome antigo continua aceito como alias em `run_template` e na
+política, mas o catálogo só mostra o nome atual.
 
 A política por grupo/namespace referencia templates, categorias e o nível
 máximo (`max_level`). Padrão: `readonly` até nível 2 (produção só análise
@@ -1141,16 +1163,52 @@ mcp:
     producao:    {mode: readonly, categories: [analise]}          # só saúde
     laboratorio: {mode: readwrite-approved}                       # até nível 3
     implantacao: {mode: readwrite-approved, max_level: 4,
-                  templates: [aplicar-manifesto-revisado, atualizar-namespace]}
+                  templates: [aplicar-manifesto-revisado, atualizar-imagem-deploy]}
 ```
 
 No Kubernetes, os mesmos campos vão na política do namespace em
 `mcp-k8s.yaml` (mais `manifests_dir` no contexto para o manifesto revisado
 pelo nome lógico). Aprovação de template nível 4, exemplo:
-`{"context":"lab","namespace":"laboratorio","template":"atualizar-namespace","name":"web","confirmacao":"atualizar-namespace:laboratorio/web","approved_by":"voce","expires":<unix>}`.
+`{"context":"lab","namespace":"laboratorio","template":"atualizar-imagem-deploy","name":"web","confirmacao":"atualizar-imagem-deploy:laboratorio/web","approved_by":"voce","expires":<unix>}`.
 
 `run_readonly`/`run_approved` e as ferramentas `k8s_*` continuam valendo
 (compatibilidade); template é o caminho recomendado para o agente.
+
+#### Templates CI/CD: GitLab, Harbor e Argo CD
+
+Os templates `gitlab-*`, `harbor-*` e `argocd-*` seguem o mesmo modelo:
+categoria, nível, política por **ambiente** e auditoria completa. Leitura
+nível 1-2; escrita (`gitlab-retry-pipeline` nível 3, `argocd-sync` nível 4)
+só com aprovação fora do canal, e ambiente de produção
+(`prod`/`producao`/`production`) é sempre somente leitura, mesmo se o
+config disser o contrário.
+
+Endpoint e credencial ficam só onde o processo alcança: `token_env`
+(variável de ambiente) ou `token_file` (arquivo `0600`), nunca valor no
+config nem no contexto do agente. GitLab usa `PRIVATE-TOKEN`, Argo CD
+`Bearer` e Harbor Basic `usuario:segredo` de conta robô. `escopos` é a
+lista fechada de projetos/apps por serviço; fora dela, negado e auditado.
+A saída é resumo sanitizado e truncado, sem endpoint nem token.
+
+```yaml
+mcp:
+  cicd:
+    - name: laboratorio
+      mode: readwrite-approved
+      gitlab: {endpoint: https://gitlab.exemplo.com, token_env: SC_MCP_GITLAB_TOKEN,
+               escopos: [grupo/app]}
+      harbor: {endpoint: https://harbor.exemplo.com, token_env: SC_MCP_HARBOR_ROBOT,
+               escopos: [laboratorio]}
+      argocd: {endpoint: https://argocd.exemplo.com, token_file: ~/.sshControl/argocd.token,
+               escopos: [web]}
+    - name: producao
+      mode: readonly
+      argocd: {endpoint: https://argocd.exemplo.com, token_env: SC_MCP_ARGOCD_TOKEN,
+               escopos: [web]}
+```
+
+Aprovação de escrita CI/CD, exemplo nível 4:
+`{"ambiente":"laboratorio","template":"argocd-sync","alvo":"web","confirmacao":"argocd-sync:laboratorio/web","approved_by":"voce","expires":<unix>}`.
 
 ```yaml
 mcp:

@@ -131,6 +131,48 @@ type MCPConfig struct {
 	// ApprovalTTLSeconds é a validade máxima aceita de uma aprovação
 	// (padrão: 600, teto: 3600).
 	ApprovalTTLSeconds int `yaml:"approval_ttl_s,omitempty"`
+	// Cicd são os ambientes GitLab/Harbor/Argo CD acessíveis pelos
+	// templates CI/CD, pelo nome público. Sem ambiente declarado, nenhum
+	// template CI/CD executa. Endpoint e credencial ficam só aqui/no
+	// ambiente do processo; o agente vê nome do ambiente e escopo.
+	Cicd []MCPCicdAmbiente `yaml:"cicd,omitempty"`
+}
+
+// MCPCicdServico liga um serviço (gitlab/harbor/argocd) ao endpoint do
+// ambiente e à credencial que só o processo alcança: variável de ambiente
+// (token_env) ou arquivo 0600 (token_file), nunca valor no config nem no
+// contexto do agente. Escopos é a lista fechada de projetos/apps que o
+// agente pode consultar; vazia = nada acessível (fail closed).
+type MCPCicdServico struct {
+	Endpoint  string   `yaml:"endpoint"`
+	TokenEnv  string   `yaml:"token_env,omitempty"`
+	TokenFile string   `yaml:"token_file,omitempty"`
+	Escopos   []string `yaml:"escopos,omitempty"`
+}
+
+// MCPCicdAmbiente é um ambiente CI/CD (laboratorio, producao...) com a
+// mesma política dos grupos: modo, nível máximo, templates e categorias.
+// Ambiente de produção (nome prod/producao/production) é sempre readonly,
+// mesmo se o arquivo disser o contrário.
+type MCPCicdAmbiente struct {
+	Name       string         `yaml:"name"`
+	Mode       string         `yaml:"mode"` // denied | readonly | readwrite-approved
+	MaxLevel   int            `yaml:"max_level,omitempty"`
+	Templates  []string       `yaml:"templates,omitempty"`
+	Categories []string       `yaml:"categories,omitempty"`
+	GitLab     MCPCicdServico `yaml:"gitlab,omitempty"`
+	Harbor     MCPCicdServico `yaml:"harbor,omitempty"`
+	ArgoCD     MCPCicdServico `yaml:"argocd,omitempty"`
+}
+
+// MCPCicdAmbientePorNome resolve o ambiente pelo nome público.
+func (c *ConfigFile) MCPCicdAmbientePorNome(nome string) (MCPCicdAmbiente, bool) {
+	for _, ambiente := range c.MCP.Cicd {
+		if strings.EqualFold(ambiente.Name, nome) {
+			return ambiente, true
+		}
+	}
+	return MCPCicdAmbiente{}, false
 }
 
 // Host representa um host SSH
@@ -286,6 +328,37 @@ func (c *ConfigFile) ValidateMCPGroups() error {
 				MCPCategoriaAtualizacao, MCPCategoriaManutencao:
 			default:
 				return fmt.Errorf("grupo mcp %q com categoria desconhecida %q", group, categoria)
+			}
+		}
+	}
+	for _, ambiente := range c.MCP.Cicd {
+		if strings.TrimSpace(ambiente.Name) == "" {
+			return fmt.Errorf("ambiente cicd sem name no bloco mcp")
+		}
+		switch ambiente.Mode {
+		case MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved:
+		default:
+			return fmt.Errorf("ambiente cicd %q com modo desconhecido %q (use %q, %q ou %q)",
+				ambiente.Name, ambiente.Mode, MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved)
+		}
+		if ambiente.MaxLevel < 0 || ambiente.MaxLevel > MCPNivelEscritaCritica {
+			return fmt.Errorf("ambiente cicd %q com max_level inválido %d (use 1 a 4)", ambiente.Name, ambiente.MaxLevel)
+		}
+		for _, categoria := range ambiente.Categories {
+			switch categoria {
+			case MCPCategoriaAnalise, MCPCategoriaDiagnostico, MCPCategoriaImplantacao,
+				MCPCategoriaAtualizacao, MCPCategoriaManutencao:
+			default:
+				return fmt.Errorf("ambiente cicd %q com categoria desconhecida %q", ambiente.Name, categoria)
+			}
+		}
+		for servico, cfg := range map[string]MCPCicdServico{
+			"gitlab": ambiente.GitLab, "harbor": ambiente.Harbor, "argocd": ambiente.ArgoCD,
+		} {
+			if cfg.Endpoint != "" && !strings.HasPrefix(cfg.Endpoint, "https://") &&
+				!strings.HasPrefix(cfg.Endpoint, "http://127.0.0.1") &&
+				!strings.HasPrefix(cfg.Endpoint, "http://localhost") {
+				return fmt.Errorf("ambiente cicd %q serviço %s com endpoint sem https", ambiente.Name, servico)
 			}
 		}
 	}

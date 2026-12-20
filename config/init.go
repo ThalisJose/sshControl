@@ -59,6 +59,12 @@ config:
 #   # timeout_s: 30
 #   # max_output_bytes: 32768
 #   # approval_ttl_s: 600       # validade máxima da aprovação (teto: 3600)
+#   # cicd:                     # ambientes GitLab/Harbor/Argo CD dos templates CI/CD
+#   #   - name: laboratorio
+#   #     mode: readwrite-approved
+#   #     gitlab: {endpoint: https://gitlab.exemplo.com, token_env: SC_MCP_GITLAB_TOKEN, escopos: [grupo/app]}
+#   #     harbor: {endpoint: https://harbor.exemplo.com, token_env: SC_MCP_HARBOR_ROBOT, escopos: [laboratorio]}
+#   #     argocd: {endpoint: https://argocd.exemplo.com, token_file: ~/.sshControl/argocd.token, escopos: [web]}
 
 hosts:
   - name: dns

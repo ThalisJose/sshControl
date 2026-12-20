@@ -700,8 +700,13 @@ type mcpApproval struct {
 	// reforçada): texto exato "template:host" digitado pelo operador.
 	Template    string `json:"template,omitempty"`
 	Confirmacao string `json:"confirmacao,omitempty"`
-	ApprovedBy  string `json:"approved_by"`
-	Expires     int64  `json:"expires"` // unix, segundos
+	// Ambiente/Alvo amarram a aprovação de template CI/CD (GitLab/Harbor/
+	// Argo CD): ambiente público e projeto/app exatos. Nível 4 exige
+	// confirmacao "template:ambiente/alvo".
+	Ambiente   string `json:"ambiente,omitempty"`
+	Alvo       string `json:"alvo,omitempty"`
+	ApprovedBy string `json:"approved_by"`
+	Expires    int64  `json:"expires"` // unix, segundos
 }
 
 // consumirAprovacao valida e consome (apaga) a aprovação. Qualquer desvio —
