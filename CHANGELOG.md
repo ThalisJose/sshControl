@@ -9,6 +9,9 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- Templates nomeados do `sc mcp` (`list_templates`/`run_template`, `cmd/mcp_templates.go`): catálogo por categoria (analise/diagnostico/implantacao/atualizacao/manutencao) e nível de acesso 1-4, parâmetros tipados/validados e comandos/ações fixos — `saude-host`, `disco-memoria`, `servicos-falhando`, `logs-recentes`, `reiniciar-servico` (ssh) e `saude-deploy`, `saude-namespace`, `pods-problematicos`, `logs-pod`, `rollout-restart`, `scale-faixa`, `aplicar-manifesto-revisado`, `atualizar-namespace` (k8s)
+- Política por grupo/namespace com `max_level`, `templates` e `categories`: produção só análise nível 1-2, laboratório até 3 por padrão, nível 4 só grupo nomeado com `max_level: 4` e aprovação reforçada (confirmação exata) + dry-run antes; auditoria ganha `template`/`categoria`/`nivel`. `run_readonly`/`run_approved`/`k8s_*` mantidos por compatibilidade
+
 - Camada Kubernetes do `sc mcp` (`cmd/mcp_k8s.go`): ferramentas fechadas `k8s_list_contexts` (só nomes), `k8s_get`, `k8s_logs` e `k8s_describe` sanitizados/truncados, e `k8s_approved_action` (`rollout-restart`/`scale`) com aprovação humana fora do canal, de uso único, pronta para o servidor MCP registrar via `MCPK8sTools`/`RegisterMCPK8sTools`
 - Política por contexto/namespace em `~/.sshControl/mcp-k8s.yaml` (sem política = negado e invisível; produção sempre readonly), validação de recurso/namespace/nome/container por regex/allowlist e execução do `kubectl` sem shell, com kubeconfig dedicado e saída limitada
 - Manifestos em `k8s/`: RBAC readonly por namespace (`rbac.yaml`), RBAC opcional mínimo das ações aprovadas (`approved-actions.yaml`), exemplo de política, README com passo a passo e script `testar-no-mac.sh` (Kind) com asserts de `Forbidden`; matriz RBAC provada em k3s sem agent, Kind/pod rodando ainda não provados neste ambiente

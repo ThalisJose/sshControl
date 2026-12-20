@@ -651,6 +651,7 @@ func runMCP(cobraCmd *cobra.Command, args []string) {
 	}
 	k8sService.Auditor = server.K8sAuditor()
 	k8sService.ApprovalPath = server.ApprovalPath()
+	server.SetK8sService(k8sService)
 	cmd.RegisterMCPK8sTools(server, k8sService)
 	fmt.Fprintf(os.Stderr, "sc mcp pronto (stdio): política do bloco mcp: de %s; stdout reservado ao protocolo.\n", configPath)
 	if err := server.Serve(os.Stdin, os.Stdout); err != nil {

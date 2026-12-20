@@ -14,9 +14,12 @@ contexts:
   - name: lab
     kubeconfig: ~/.sshControl/kubeconfig-lab-readonly.yaml
     kubeconfig_approved: ~/.sshControl/kubeconfig-lab-approved.yaml
+    # manifests_dir: ~/.sshControl/manifestos # manifesto revisado pelo nome lógico
     namespaces:
-      laboratorio: { mode: readwrite-approved }
-      leitura: { mode: readonly }
+      laboratorio: { mode: readwrite-approved } # templates até nível 3
+      leitura: { mode: readonly, categories: [analise] } # só saúde, nível 1-2
+      # implantacao: { mode: readwrite-approved, max_level: 4,
+      #                templates: [aplicar-manifesto-revisado, atualizar-namespace] }
   - name: producao
     kubeconfig: ~/.sshControl/kubeconfig-producao-readonly.yaml
     namespaces:

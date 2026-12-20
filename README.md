@@ -1099,6 +1099,59 @@ fechadas. É um caminho separado do uso pessoal, com travas por construção:
   config, outra política. O `sc mcp` não cria config de exemplo nem migra
   o seu config.
 
+#### Templates nomeados, categorias e níveis de acesso
+
+Em vez de comando solto, o agente escolhe um **template** do catálogo
+(`list_templates` / `run_template`): finalidade nomeada, comandos/ações
+fixos e só parâmetros tipados e validados. Categorias: `analise`,
+`diagnostico`, `implantacao`, `atualizacao`, `manutencao`. Níveis:
+
+| Nível | Significado | Aprovação |
+|---|---|---|
+| 1 | Leitura (saúde, estado) | não |
+| 2 | Leitura sensível (logs) | não |
+| 3 | Escrita nomeada | fora do canal, uso único |
+| 4 | Escrita crítica | reforçada: `confirmacao` exata no arquivo de aprovação + dry-run antes |
+
+| Template | Alvo | Categoria | Nível | Parâmetros |
+|---|---|---|---|---|
+| `saude-host` | ssh | analise | 1 | — |
+| `disco-memoria` | ssh | analise | 1 | — |
+| `servicos-falhando` | ssh | diagnostico | 1 | — |
+| `logs-recentes` | ssh | diagnostico | 2 | `unit?`, `lines?` |
+| `reiniciar-servico` | ssh | manutencao | 3 | `service` |
+| `saude-deploy` | k8s | analise | 1 | `deployment` |
+| `saude-namespace` | k8s | analise | 1 | — |
+| `pods-problematicos` | k8s | diagnostico | 1 | — |
+| `logs-pod` | k8s | diagnostico | 2 | `pod`, `container?`, `lines?` |
+| `rollout-restart` | k8s | implantacao | 3 | `deployment` |
+| `scale-faixa` | k8s | atualizacao | 3 | `deployment`, `replicas` |
+| `aplicar-manifesto-revisado` | k8s | implantacao | 4 | `manifesto` (nome lógico) |
+| `atualizar-namespace` | k8s | atualizacao | 4 | `deployment`, `container`, `imagem` |
+
+A política por grupo/namespace referencia templates, categorias e o nível
+máximo (`max_level`). Padrão: `readonly` até nível 2 (produção só análise
+1-2), `readwrite-approved` até 3 (laboratório); nível 4 só em grupo nomeado
+com `max_level: 4` explícito, nunca em produção. Template fora da política
+é negado e auditado (a auditoria ganha `template`, `categoria` e `nivel`).
+
+```yaml
+mcp:
+  groups:
+    producao:    {mode: readonly, categories: [analise]}          # só saúde
+    laboratorio: {mode: readwrite-approved}                       # até nível 3
+    implantacao: {mode: readwrite-approved, max_level: 4,
+                  templates: [aplicar-manifesto-revisado, atualizar-namespace]}
+```
+
+No Kubernetes, os mesmos campos vão na política do namespace em
+`mcp-k8s.yaml` (mais `manifests_dir` no contexto para o manifesto revisado
+pelo nome lógico). Aprovação de template nível 4, exemplo:
+`{"context":"lab","namespace":"laboratorio","template":"atualizar-namespace","name":"web","confirmacao":"atualizar-namespace:laboratorio/web","approved_by":"voce","expires":<unix>}`.
+
+`run_readonly`/`run_approved` e as ferramentas `k8s_*` continuam valendo
+(compatibilidade); template é o caminho recomendado para o agente.
+
 ```yaml
 mcp:
   groups:

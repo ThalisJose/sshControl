@@ -61,9 +61,46 @@ const (
 	MCPModeReadwriteApproved = "readwrite-approved"
 )
 
+// Categorias de template do 'sc mcp'. Template é finalidade nomeada com
+// comandos/ações fixos; o agente escolhe o template, nunca o comando.
+const (
+	MCPCategoriaAnalise     = "analise"
+	MCPCategoriaDiagnostico = "diagnostico"
+	MCPCategoriaImplantacao = "implantacao"
+	MCPCategoriaAtualizacao = "atualizacao"
+	MCPCategoriaManutencao  = "manutencao"
+)
+
+// Níveis de acesso dos templates: 1 leitura, 2 leitura sensível (logs),
+// 3 escrita com aprovação fora do canal, 4 escrita crítica com aprovação
+// reforçada (confirmação exata no arquivo de aprovação).
+const (
+	MCPNivelLeitura         = 1
+	MCPNivelLeituraSensivel = 2
+	MCPNivelEscritaAprovada = 3
+	MCPNivelEscritaCritica  = 4
+)
+
 // MCPGroupPolicy é a política de um grupo (tag) de hosts no 'sc mcp'.
 type MCPGroupPolicy struct {
 	Mode string `yaml:"mode"` // denied | readonly | readwrite-approved
+	// MaxLevel é o teto de nível de template do grupo (1-4). Zero usa o
+	// padrão do modo: readonly até 2, readwrite-approved até 3. Nível 4
+	// só com max_level: 4 explícito em grupo readwrite-approved nomeado.
+	MaxLevel int `yaml:"max_level,omitempty"`
+	// Templates, quando presente, é a lista fechada de templates do grupo.
+	Templates []string `yaml:"templates,omitempty"`
+	// Categories, quando presente, limita as categorias permitidas.
+	Categories []string `yaml:"categories,omitempty"`
+}
+
+// MCPPolicy é a política efetiva de um host, já combinando as tags dele
+// pelo lado mais restritivo.
+type MCPPolicy struct {
+	Mode       string
+	MaxLevel   int
+	Templates  []string // vazio = sem lista fechada (vale nível/categoria)
+	Categories []string // vazio = todas as categorias até o nível máximo
 }
 
 // MCPConfig é o bloco 'mcp:' do config.yaml: política e limites do
@@ -151,6 +188,85 @@ func (c *ConfigFile) MCPModeForHost(host Host) string {
 	return mode
 }
 
+// MCPPolicyForHost combina as políticas das tags do host pelo lado mais
+// restritivo: modo mais fechado, menor nível máximo, interseção das listas
+// de templates/categorias declaradas. Sem política, denied nível 0.
+func (c *ConfigFile) MCPPolicyForHost(host Host) MCPPolicy {
+	mode := c.MCPModeForHost(host)
+	if mode == MCPModeDenied {
+		return MCPPolicy{Mode: MCPModeDenied}
+	}
+	maxLevel := MCPNivelEscritaCritica
+	var templates, categories []string
+	templatesDeclarados, categoriesDeclaradas := false, false
+	for _, tag := range host.Tags {
+		policy, ok := c.mcpGroupPolicy(tag)
+		if !ok {
+			continue
+		}
+		// Teto efetivo do grupo: explícito, ou padrão do modo dele.
+		// Nível 4 só com max_level: 4 em grupo de escrita.
+		teto := policy.MaxLevel
+		if teto == 0 {
+			if policy.Mode == MCPModeReadwriteApproved {
+				teto = MCPNivelEscritaAprovada
+			} else {
+				teto = MCPNivelLeituraSensivel
+			}
+		}
+		if policy.Mode != MCPModeReadwriteApproved && teto > MCPNivelLeituraSensivel {
+			teto = MCPNivelLeituraSensivel
+		}
+		if teto < maxLevel {
+			maxLevel = teto
+		}
+		if len(policy.Templates) > 0 {
+			if !templatesDeclarados {
+				templates, templatesDeclarados = policy.Templates, true
+			} else {
+				templates = intersectStrings(templates, policy.Templates)
+			}
+		}
+		if len(policy.Categories) > 0 {
+			if !categoriesDeclaradas {
+				categories, categoriesDeclaradas = policy.Categories, true
+			} else {
+				categories = intersectStrings(categories, policy.Categories)
+			}
+		}
+	}
+	if mode == MCPModeReadonly && maxLevel > MCPNivelLeituraSensivel {
+		maxLevel = MCPNivelLeituraSensivel
+	}
+	return MCPPolicy{Mode: mode, MaxLevel: maxLevel, Templates: templates, Categories: categories}
+}
+
+func (c *ConfigFile) mcpGroupPolicy(tag string) (MCPGroupPolicy, bool) {
+	if policy, ok := c.MCP.Groups[tag]; ok {
+		return policy, true
+	}
+	for group, policy := range c.MCP.Groups {
+		if strings.EqualFold(group, tag) {
+			return policy, true
+		}
+	}
+	return MCPGroupPolicy{}, false
+}
+
+func intersectStrings(a, b []string) []string {
+	set := map[string]bool{}
+	for _, v := range b {
+		set[v] = true
+	}
+	out := []string{}
+	for _, v := range a {
+		if set[v] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // ValidateMCPGroups confere os modos declarados no bloco mcp, para um
 // typo no config aparecer na subida do servidor em vez de negar em silêncio.
 func (c *ConfigFile) ValidateMCPGroups() error {
@@ -160,6 +276,17 @@ func (c *ConfigFile) ValidateMCPGroups() error {
 		default:
 			return fmt.Errorf("grupo mcp %q com modo desconhecido %q (use %q, %q ou %q)",
 				group, policy.Mode, MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved)
+		}
+		if policy.MaxLevel < 0 || policy.MaxLevel > MCPNivelEscritaCritica {
+			return fmt.Errorf("grupo mcp %q com max_level inválido %d (use 1 a 4)", group, policy.MaxLevel)
+		}
+		for _, categoria := range policy.Categories {
+			switch categoria {
+			case MCPCategoriaAnalise, MCPCategoriaDiagnostico, MCPCategoriaImplantacao,
+				MCPCategoriaAtualizacao, MCPCategoriaManutencao:
+			default:
+				return fmt.Errorf("grupo mcp %q com categoria desconhecida %q", group, categoria)
+			}
 		}
 	}
 	return nil

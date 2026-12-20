@@ -74,6 +74,12 @@ const (
 // MCPK8sNamespacePolicy é a política de um namespace dentro de um contexto.
 type MCPK8sNamespacePolicy struct {
 	Mode string `yaml:"mode"`
+	// MaxLevel é o teto de nível de template do namespace (1-4). Zero usa
+	// o padrão do modo: readonly até 2, readwrite-approved até 3. Nível 4
+	// só com max_level: 4 explícito, nunca em produção.
+	MaxLevel   int      `yaml:"max_level,omitempty"`
+	Templates  []string `yaml:"templates,omitempty"`
+	Categories []string `yaml:"categories,omitempty"`
 }
 
 // MCPK8sContextConfig liga um nome público de contexto (o único dado que o
@@ -90,6 +96,10 @@ type MCPK8sContextConfig struct {
 	// KubectlContext, opcional, é o nome do contexto dentro do kubeconfig.
 	KubectlContext string                           `yaml:"kubectl_context,omitempty"`
 	Namespaces     map[string]MCPK8sNamespacePolicy `yaml:"namespaces"`
+	// ManifestsDir é a pasta local dos manifestos revisados que o template
+	// aplicar-manifesto-revisado pode aplicar pelo nome lógico (<nome>.yaml).
+	// Sem ela, esse template é sempre negado. O caminho nunca é exposto.
+	ManifestsDir string `yaml:"manifests_dir,omitempty"`
 }
 
 // MCPK8sConfig é o arquivo de política (padrão ~/.sshControl/mcp-k8s.yaml).
@@ -205,6 +215,9 @@ type MCPK8sAuditRecord struct {
 	Ferramenta string            `json:"ferramenta"`
 	Alvo       MCPK8sAuditTarget `json:"alvo"`
 	Acao       string            `json:"acao"`
+	Template   string            `json:"template,omitempty"`
+	Categoria  string            `json:"categoria,omitempty"`
+	Nivel      int               `json:"nivel,omitempty"`
 	Decisao    string            `json:"decisao"` // permitido | negado | aprovado por <nome>
 	ExitCode   *int              `json:"exit_code"`
 	DuracaoMs  int64             `json:"duracao_ms"`
@@ -486,6 +499,16 @@ func (c MCPK8sConfig) Validate() error {
 			if pol.Mode != MCPK8sModeReadonly && pol.Mode != MCPK8sModeReadwriteApproved {
 				return fmt.Errorf("contexto %q namespace %q com modo desconhecido %q (use %q ou %q)",
 					ctx.Name, ns, pol.Mode, MCPK8sModeReadonly, MCPK8sModeReadwriteApproved)
+			}
+			if pol.MaxLevel < 0 || pol.MaxLevel > 4 {
+				return fmt.Errorf("contexto %q namespace %q com max_level inválido %d (use 1 a 4)", ctx.Name, ns, pol.MaxLevel)
+			}
+			for _, categoria := range pol.Categories {
+				switch categoria {
+				case "analise", "diagnostico", "implantacao", "atualizacao", "manutencao":
+				default:
+					return fmt.Errorf("contexto %q namespace %q com categoria desconhecida %q", ctx.Name, ns, categoria)
+				}
 			}
 		}
 	}
@@ -1001,14 +1024,18 @@ var mcpK8sApprovedActions = map[string]bool{
 //	 "action":"scale","name":"web","replicas":3,
 //	 "expires":1766000000,"approved_by":"thalis"}
 type mcpK8sApproval struct {
-	Tool       string `json:"tool,omitempty"`
-	Context    string `json:"context"`
-	Namespace  string `json:"namespace"`
-	Action     string `json:"action"`
-	Name       string `json:"name"`
-	Replicas   *int   `json:"replicas,omitempty"`
-	Expires    int64  `json:"expires"`
-	ApprovedBy string `json:"approved_by"`
+	Tool      string `json:"tool,omitempty"`
+	Context   string `json:"context"`
+	Namespace string `json:"namespace"`
+	Action    string `json:"action"`
+	Name      string `json:"name"`
+	Replicas  *int   `json:"replicas,omitempty"`
+	// Template amarra a aprovação a um template nomeado (run_template);
+	// Confirmacao é exigida no nível 4: "template:namespace/nome" exato.
+	Template    string `json:"template,omitempty"`
+	Confirmacao string `json:"confirmacao,omitempty"`
+	Expires     int64  `json:"expires"`
+	ApprovedBy  string `json:"approved_by"`
 }
 
 // consumeApproval valida e consome a aprovação de uso único. Só consome em

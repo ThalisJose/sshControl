@@ -99,6 +99,7 @@ type MCPServer struct {
 	approvalTTL  time.Duration
 	task         string
 	llm          string
+	k8sService   *MCPK8sService
 	sshUser      *config.User
 	jumpHost     *config.JumpHost
 	now          func() time.Time
@@ -188,7 +189,8 @@ func NewMCPServer(cfg *config.ConfigFile, configPath string, opts MCPServerOptio
 		now:          time.Now,
 	}
 	server.executarRemoto = server.executarRemotoSSH
-	server.tools = append(server.ferramentasSSH(), opts.ExtraTools...)
+	server.tools = append(server.ferramentasSSH(), server.ferramentasTemplates()...)
+	server.tools = append(server.tools, opts.ExtraTools...)
 
 	// Auditoria é pré-condição: se não dá para gravar (ou a cadeia está
 	// ilegível), o servidor não sobe em vez de executar sem trilha.
@@ -209,6 +211,10 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
+
+// SetK8sService liga o serviço Kubernetes aos templates k8s_* de
+// run_template (mesma política/auditoria/aprovação das ferramentas k8s).
+func (s *MCPServer) SetK8sService(svc *MCPK8sService) { s.k8sService = svc }
 
 // RegisterTools acrescenta ferramentas de outros módulos (ex.: as k8s_* de
 // cmd/mcp_k8s.go) ao servidor, sem o servidor conhecer os detalhes delas.
@@ -686,11 +692,16 @@ func mcpWriteCommand(action string, args map[string]any) (comando, service strin
 // Exemplo (0600): {"host":"web1","action":"systemctl-restart",
 // "service":"nginx","approved_by":"thalis","expires":1766230000}
 type mcpApproval struct {
-	Host       string `json:"host"`
-	Action     string `json:"action"`
-	Service    string `json:"service,omitempty"`
-	ApprovedBy string `json:"approved_by"`
-	Expires    int64  `json:"expires"` // unix, segundos
+	Host    string `json:"host"`
+	Action  string `json:"action"`
+	Service string `json:"service,omitempty"`
+	// Template, quando presente, amarra a aprovação a um template nomeado
+	// (run_template). Confirmacao é exigida no nível 4 (aprovação
+	// reforçada): texto exato "template:host" digitado pelo operador.
+	Template    string `json:"template,omitempty"`
+	Confirmacao string `json:"confirmacao,omitempty"`
+	ApprovedBy  string `json:"approved_by"`
+	Expires     int64  `json:"expires"` // unix, segundos
 }
 
 // consumirAprovacao valida e consome (apaga) a aprovação. Qualquer desvio —
@@ -896,6 +907,9 @@ type mcpAuditRecord struct {
 	Ferramenta string         `json:"ferramenta"`
 	Alvo       mcpAuditTarget `json:"alvo"`
 	Acao       string         `json:"acao,omitempty"`
+	Template   string         `json:"template,omitempty"`
+	Categoria  string         `json:"categoria,omitempty"`
+	Nivel      int            `json:"nivel,omitempty"`
 	Decisao    string         `json:"decisao"` // permitido | negado | aprovado por <nome>
 	Aprovador  string         `json:"aprovador,omitempty"`
 	ExitCode   *int           `json:"exit_code"`
@@ -1104,7 +1118,8 @@ func (a mcpK8sAuditorAdapter) AuditK8s(_ context.Context, rec MCPK8sAuditRecord)
 			Modo: rec.Alvo.Modo, Contexto: rec.Alvo.Contexto,
 			Namespace: rec.Alvo.Namespace, Recurso: rec.Alvo.Recurso, Nome: rec.Alvo.Nome,
 		},
-		Acao: rec.Acao, Decisao: rec.Decisao, ExitCode: rec.ExitCode,
+		Acao: rec.Acao, Template: rec.Template, Categoria: rec.Categoria, Nivel: rec.Nivel,
+		Decisao: rec.Decisao, ExitCode: rec.ExitCode,
 		DuracaoMs: rec.DuracaoMs, Detalhe: rec.Detalhe,
 	}
 	hostname, _ := os.Hostname()
