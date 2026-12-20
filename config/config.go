@@ -39,13 +39,61 @@ func (j *JumpHost) HasRoutes() bool {
 
 // Config representa a seção de configuração global
 type Config struct {
-	DefaultUser  string     `yaml:"default_user"`
-	AutoCreate   bool       `yaml:"auto_create"`    // Se true, salva hosts não cadastrados automaticamente
-	DirCpDefault string     `yaml:"dir_cp_default"` // Diretório padrão para downloads (ex: ~/sshControl)
-	User         []User     `yaml:"users"`
-	JumpHosts    []JumpHost `yaml:"jump_hosts"`
-	Proxy        string     `yaml:"proxy"`      // IP:PORT do proxy (ex: 10.0.230.100:8080)
-	ProxyPort    int        `yaml:"proxy_port"` // Porta local no host remoto (ex: 9999)
+	DefaultUser        string     `yaml:"default_user"`
+	AutoCreate         bool       `yaml:"auto_create"`          // Se true, salva hosts não cadastrados automaticamente
+	DirCpDefault       string     `yaml:"dir_cp_default"`       // Diretório padrão para downloads (ex: ~/sshControl)
+	DisableUpdateCheck bool       `yaml:"disable_update_check"` // Se true, desliga a checagem de atualização em background (não afeta 'sc update')
+	User               []User     `yaml:"users"`
+	JumpHosts          []JumpHost `yaml:"jump_hosts"`
+	Proxy              string     `yaml:"proxy"`      // IP:PORT do proxy (ex: 10.0.230.100:8080)
+	ProxyPort          int        `yaml:"proxy_port"` // Porta local no host remoto (ex: 9999)
+}
+
+// Modos de acesso do servidor MCP ('sc mcp') por grupo/tag de hosts.
+// Host sem grupo com política nasce negado e invisível para o agente.
+const (
+	// MCPModeDenied nega qualquer acesso MCP ao host (e o esconde de list_hosts).
+	MCPModeDenied = "denied"
+	// MCPModeReadonly permite apenas as ações de leitura da allowlist.
+	MCPModeReadonly = "readonly"
+	// MCPModeReadwriteApproved permite leitura e escrita nomeada com
+	// aprovação humana fora do canal MCP, de uso único e validade curta.
+	MCPModeReadwriteApproved = "readwrite-approved"
+)
+
+// MCPGroupPolicy é a política de um grupo (tag) de hosts no 'sc mcp'.
+type MCPGroupPolicy struct {
+	Mode string `yaml:"mode"` // denied | readonly | readwrite-approved
+}
+
+// MCPConfig é o bloco 'mcp:' do config.yaml: política e limites do
+// servidor MCP restrito. Sem este bloco (ou sem grupo para a tag do host),
+// nenhum host é acessível pelo MCP.
+type MCPConfig struct {
+	// Groups mapeia tag do host -> política. Se o host tiver várias tags
+	// com política, vale o modo mais restritivo.
+	Groups map[string]MCPGroupPolicy `yaml:"groups,omitempty"`
+	// User fixa o usuário SSH do caminho MCP (padrão: default_user).
+	User string `yaml:"user,omitempty"`
+	// JumpHost, opcional, é o nome do jump host usado por todas as
+	// conexões MCP (o agente não escolhe jump host).
+	JumpHost string `yaml:"jump_host,omitempty"`
+	// AuditLog é o JSONL de auditoria encadeado por hash
+	// (padrão: mcp-audit.log ao lado do config.yaml).
+	AuditLog string `yaml:"audit_log,omitempty"`
+	// ApprovalFile é o arquivo de aprovação fora do canal, 0600, uso único
+	// (padrão: mcp-approval.json ao lado do config.yaml).
+	ApprovalFile string `yaml:"approval_file,omitempty"`
+	// KnownHosts é o arquivo de chaves conhecidas, sempre em modo estrito
+	// no MCP (padrão: ~/.ssh/known_hosts).
+	KnownHosts string `yaml:"known_hosts,omitempty"`
+	// TimeoutSeconds é o teto de cada comando remoto (padrão: 30).
+	TimeoutSeconds int `yaml:"timeout_s,omitempty"`
+	// MaxOutputBytes é o teto da saída devolvida ao agente (padrão: 32768).
+	MaxOutputBytes int `yaml:"max_output_bytes,omitempty"`
+	// ApprovalTTLSeconds é a validade máxima aceita de uma aprovação
+	// (padrão: 600, teto: 3600).
+	ApprovalTTLSeconds int `yaml:"approval_ttl_s,omitempty"`
 }
 
 // Host representa um host SSH
@@ -58,8 +106,63 @@ type Host struct {
 
 // ConfigFile representa a estrutura completa do arquivo YAML
 type ConfigFile struct {
-	Config Config `yaml:"config"`
-	Hosts  []Host `yaml:"hosts"`
+	Config Config    `yaml:"config"`
+	MCP    MCPConfig `yaml:"mcp,omitempty"`
+	Hosts  []Host    `yaml:"hosts"`
+}
+
+// MCPModeForHost resolve o modo MCP de um host a partir das tags dele.
+// Sem tag com política (ou com modo desconhecido) o host é negado.
+// Com várias tags com política, vale o modo mais restritivo:
+// denied < readonly < readwrite-approved.
+func (c *ConfigFile) MCPModeForHost(host Host) string {
+	mode := ""
+	for _, tag := range host.Tags {
+		policy, ok := c.MCP.Groups[tag]
+		if !ok {
+			// A comparação de tags do restante do sc ignora maiúsculas.
+			for group, candidate := range c.MCP.Groups {
+				if strings.EqualFold(group, tag) {
+					policy, ok = candidate, true
+					break
+				}
+			}
+		}
+		if !ok {
+			continue
+		}
+		switch policy.Mode {
+		case MCPModeDenied:
+			return MCPModeDenied
+		case MCPModeReadonly:
+			mode = MCPModeReadonly
+		case MCPModeReadwriteApproved:
+			if mode == "" {
+				mode = MCPModeReadwriteApproved
+			}
+		default:
+			// Modo desconhecido (typo no config) não vira permissão.
+			return MCPModeDenied
+		}
+	}
+	if mode == "" {
+		return MCPModeDenied
+	}
+	return mode
+}
+
+// ValidateMCPGroups confere os modos declarados no bloco mcp, para um
+// typo no config aparecer na subida do servidor em vez de negar em silêncio.
+func (c *ConfigFile) ValidateMCPGroups() error {
+	for group, policy := range c.MCP.Groups {
+		switch policy.Mode {
+		case MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved:
+		default:
+			return fmt.Errorf("grupo mcp %q com modo desconhecido %q (use %q, %q ou %q)",
+				group, policy.Mode, MCPModeDenied, MCPModeReadonly, MCPModeReadwriteApproved)
+		}
+	}
+	return nil
 }
 
 // LoadConfig carrega o arquivo de configuração YAML

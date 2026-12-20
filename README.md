@@ -19,7 +19,7 @@ Gerenciador de conexões SSH escrito em Go com interface interativa (TUI) e modo
 - 📦 **Execução em Lote**: Execute comandos em múltiplos hosts simultaneamente, usando hosts diretos, tags ou arquivos texto
 - 🔐 **Autenticação Flexível**: Suporte para chaves SSH, SSH Agent e senha
 - 🔑 **Auto-Instalação de Chaves**: Instala automaticamente sua chave pública no servidor após primeira conexão
-- 🔒 **Controle de Senha**: Flag `-a` para solicitar senha antecipadamente e `-P` para ler a senha da variável `SCPW` (ideal para automações e CI/CD)
+- 🔒 **Controle de Senha**: Flag `-a` para solicitar senha antecipadamente e `-P` para ler a senha da variável `SCPW` (⚠️ **inseguro**: a senha fica visível no ambiente do processo; prefira chave SSH ou agent)
 - 🔢 **Seleção por Índice**: Usuários (`-u`) e jump hosts (`-j`) podem ser escolhidos pelo nome ou pelo índice exibido em `sc -s`
 - 📝 **Auto-Criação de Hosts**: Salva automaticamente hosts não cadastrados no config.yaml
 - 🧩 **Migração Automática do Config**: Novas chaves do template são adicionadas ao seu `config.yaml` sem alterar o que já existe
@@ -28,6 +28,7 @@ Gerenciador de conexões SSH escrito em Go com interface interativa (TUI) e modo
 - 🧦 **Tunnel SOCKS5**: Proxy SOCKS5 local via jump host para navegar pela rede remota (similar ao `ssh -D`)
 - 🔍 **Modo Debug**: Flag `-v` para exibir informações detalhadas da conexão e facilitar diagnósticos
 - 🔄 **Auto-Atualização**: Atualize para a versão mais recente com um comando
+- 🤖 **MCP para agentes de IA (`sc mcp`)**: Servidor MCP STDIO com ferramentas fechadas e auditadas; no Kubernetes, leitura readonly por namespace (sem secrets/exec/port-forward/delete) e escrita só com aprovação humana fora do canal
 
 ## Instalação
 
@@ -155,7 +156,7 @@ hosts:
       - staging
 ```
 
-> **Migração automática**: ao iniciar, o sshControl compara o seu `config.yaml` com o template da versão instalada e adiciona as chaves que estiverem faltando (ex.: `local_port_socks` e `routes` em jump hosts antigos), com os valores padrão e comentários do template. Seus dados nunca são removidos ou sobrescritos.
+> **Migração automática**: ao iniciar, o sshControl compara o seu `config.yaml` com o template da versão instalada e adiciona as chaves que estiverem faltando (ex.: `local_port_socks` e `routes` em jump hosts antigos), com valores vazios. Os exemplos do template (jump hosts, usuários, hosts e proxy de exemplo) **nunca** são injetados num config que já existe. Seus dados nunca são removidos ou sobrescritos.
 
 ## Uso
 
@@ -743,7 +744,16 @@ sc -j production-jump -p app-server
 
 # Modo interativo com proxy
 sc -p
+
+# Com comando remoto (-c), inclusive em lote (-l): o forwarding fica
+# ativo durante o comando
+sc -p -c 'export {https,http,ftp}_proxy=http://127.0.0.1:9999; curl -I https://exemplo.com' webserver
+sc -p -c 'curl -x http://127.0.0.1:9999 -I https://exemplo.com' -l @web
 ```
+
+Se o forwarding não puder ser ativado, o `sc` avisa claramente em stderr
+que o proxy **não** está ativo e segue sem ele — nunca ignora o `-p` em
+silêncio.
 
 **No Host Remoto**:
 
@@ -941,6 +951,13 @@ sc -a -c "uptime" -l web1 web2 web3
 
 **Flag `-P` (`--env-password`)**: lê a senha da variável de ambiente `SCPW`, sem nenhum prompt. Tem precedência sobre `-a` e interrompe a execução com erro se `SCPW` não estiver definida ou estiver vazia. Disponível em todos os modos: conexão direta, comando único, múltiplos hosts, `sc cp`, `sc port-forward` e `sc tunnel`.
 
+> ⚠️ **`SCPW` é inseguro.** A senha fica visível no ambiente do processo:
+> outros processos do mesmo usuário podem lê-la (ex.: `/proc/<pid>/environ`
+> no Linux) e ela vaza fácil para histórico de shell, logs e variáveis de
+> CI. Prefira chave SSH ou SSH agent. Se precisar de `-P`, use senha vinda
+> de um secret, com vida curta, em automação descartável. O `sc mcp` nunca
+> usa `SCPW`.
+
 ```bash
 export SCPW='minha-senha'
 sc -P -c "uptime" webserver
@@ -1047,6 +1064,59 @@ Quando você usa `~` no caminho remoto, o shell local pode expandir para seu hom
 sc cp down webserver ~/logs/app.log ./
 ```
 
+### Servidor MCP restrito para agentes de IA (`sc mcp`)
+
+O `sc mcp` sobe um servidor MCP via stdio para agentes de IA acessarem
+hosts **sem ver senha, chave, IP ou usuário**: só apelidos e ferramentas
+fechadas. É um caminho separado do uso pessoal, com travas por construção:
+
+- **Política por grupo/tag** no bloco `mcp:` do `config.yaml`. Sem
+  política, o host nasce `denied` e invisível; `readonly` só lê;
+  `readwrite-approved` escreve apenas ação nomeada com aprovação humana
+  fora do canal. Com várias tags, vale o modo mais restritivo.
+- **Ferramentas**: `list_hosts` (apelido, tags e modo), `run_readonly`
+  (allowlist: `uptime`, `df`, `free`, `hostname`, `systemctl-status`,
+  `journalctl-tail` com parâmetros validados) e `run_approved`
+  (`systemctl-restart`/`start`/`stop`, `touch-marker`). Sem shell livre,
+  sem sudo, sem túnel, sem update, sem instalar chave.
+- **Aprovação fora do canal**: para escrever, o operador cria no terminal
+  dele um arquivo local `0600`, de uso único e validade curta (padrão:
+  `mcp-approval.json` ao lado do `config.yaml`, validade máxima padrão de
+  10 min), amarrado a host + ação + serviço exatos:
+  `{"host":"web1","action":"systemctl-restart","service":"nginx","approved_by":"voce","expires":<unix>}`.
+  Sem aprovação válida, a escrita é negada.
+- **Autenticação** só por chave do config e/ou SSH agent. `SCPW` é
+  ignorado, não há prompt de senha e a verificação de host key é sempre
+  estrita: host sem chave cadastrada no `known_hosts` é recusado (sem
+  TOFU, `--ignore-host-key` não vale aqui).
+- **Auditoria** de toda chamada (permitida ou negada) em JSONL encadeado
+  por hash (padrão: `mcp-audit.log` ao lado do `config.yaml`, `0600`), com
+  timestamp, origem (processo/pid/usuário/máquina/IP de origem), task e
+  LLM (`SC_MCP_TASK`/`SC_MCP_LLM`), ferramenta, alvo (IP só no log),
+  ação, decisão/aprovador, exit code e duração. Sem auditoria gravável,
+  nada executa. stdout é só o protocolo; logs vão para stderr.
+- Um processo por `SCCONFIG`: trocar de ambiente é outro processo, outro
+  config, outra política. O `sc mcp` não cria config de exemplo nem migra
+  o seu config.
+
+```yaml
+mcp:
+  groups:
+    laboratorio: {mode: readwrite-approved}
+    producao: {mode: readonly}
+  # user: ubuntu              # usuário SSH do MCP (padrão: default_user)
+  # jump_host: production-jump
+  # timeout_s: 30
+  # max_output_bytes: 32768
+  # approval_ttl_s: 600       # validade máxima da aprovação (teto: 3600)
+```
+
+```bash
+# Quem sobe o processo é o agente MCP; manualmente é só para conferir:
+sc mcp --help
+SCCONFIG=~/.sshControl/laboratorio/config.yaml SC_MCP_TASK=diag-1 sc mcp
+```
+
 ### Auto-Atualização
 
 ```bash
@@ -1061,10 +1131,88 @@ O comando:
 2. Compara com a versão atual
 3. Solicita confirmação do usuário
 4. Baixa o binário apropriado para seu OS/arquitetura
-5. Substitui o binário atual (com backup)
-6. Confirma a atualização
+5. **Confere o checksum SHA-256** publicado na release (digest do asset na
+   API do GitHub ou arquivo `checksums.txt`): sem checksum, ou com
+   checksum divergente, a atualização é **recusada** e o binário atual não
+   é tocado
+6. Substitui o binário atual (com backup)
+7. Confirma a atualização
 
 **Nota**: Se o sshControl foi instalado em `/usr/local/bin`, você precisará usar `sudo sc update`. Se instalou em um diretório pessoal (como `~/.local/bin`), não precisa de sudo.
+
+A checagem de atualização em background (o aviso de nova versão ao usar o
+`sc`) pode ser desligada com `SC_NO_UPDATE_CHECK=1` ou com
+`disable_update_check: true` na seção `config:` do `config.yaml`. Isso não
+afeta o `sc update` explícito. O `sc mcp` nunca checa atualização.
+
+## MCP (`sc mcp`) e Kubernetes
+
+O `sc mcp` expõe o sshControl para agentes de IA via MCP (STDIO) com
+ferramentas **fechadas**: o agente não recebe shell, chave, IP, usuário,
+endereço de servidor nem token — só nomes públicos e saídas sanitizadas.
+Toda chamada, permitida ou negada, entra na auditoria JSONL encadeada por
+hash (`~/.sshControl/mcp-audit.log`, 0600) com origem, task, LLM,
+ferramenta, alvo, decisão, exit code e duração; se a auditoria falhar, a
+resposta é retida.
+
+### Ferramentas Kubernetes
+
+| Ferramenta | O que faz |
+|---|---|
+| `k8s_list_contexts` | Contextos visíveis pela política (só nomes: contexto, namespaces, modo) |
+| `k8s_get` | Pods/services/events/deployments de um namespace permitido, JSON sanitizado e truncado |
+| `k8s_logs` | Fim do log de um pod (máx. 1000 linhas), sanitizado e truncado |
+| `k8s_describe` | Describe de recurso da allowlist, sanitizado e truncado |
+| `k8s_approved_action` | `rollout-restart`/`scale` em deployment, só com aprovação fora do canal |
+
+Não há ferramenta de secrets, configmaps, exec, port-forward, apply ou
+delete. Recurso/namespace/nome/container são validados por
+regex/allowlist, argumento desconhecido é negado e o `kubectl` roda sem
+shell, com argumentos estruturados e kubeconfig dedicado.
+
+### Segurança em três trancas
+
+1. **Política por contexto/namespace** em `~/.sshControl/mcp-k8s.yaml`
+   (exemplo em `k8s/mcp-k8s.example.yaml`): `readonly` ou
+   `readwrite-approved`. Sem política = negado e invisível. Namespace
+   `producao`/`production`/`prod` é sempre readonly, mesmo se o arquivo
+   pedir escrita.
+2. **RBAC readonly por namespace** (`k8s/rbac.yaml`): ServiceAccount com
+   get/list/watch de pods, pods/log, services, events e deployments — sem
+   secrets, sem exec, sem port-forward, sem verbo de escrita. É a
+   fronteira real: bug na política esbarra no apiserver.
+3. **Aprovação fora do canal** para escrita: o humano escreve
+   `~/.sshControl/mcp-approval.json` (0600) com a ação exata e validade
+   curta; a aprovação é consumida uma única vez e a escrita usa outra
+   ServiceAccount, com kubeconfig separado (`k8s/approved-actions.yaml`,
+   opcional). Sem esse kubeconfig, `k8s_approved_action` é sempre negado.
+
+O token nunca é lido pelo processo: só o caminho do kubeconfig dedicado é
+passado ao `kubectl`, e caminho/endereço/token não aparecem em resposta,
+erro ou auditoria. Passo a passo de RBAC, token e política em
+[`k8s/README.md`](k8s/README.md).
+
+### Como o time revisa
+
+Olhe primeiro, nesta ordem: `policy()`/`effectiveK8sMode()` e
+`parseTarget()` em `cmd/mcp_k8s.go` (negação por padrão, produção
+readonly, allowlist + regex), `consumeApproval()` (casamento exato, uso
+único), os verbos de `k8s/rbac.yaml`/`k8s/approved-actions.yaml`
+(qualquer verbo novo é decisão de segurança) e a sanitização de
+logs/describe/erros. Os testes em `cmd/mcp_k8s_test.go` cobrem negações
+sem chamar o kubectl, sanitização/truncamento, aprovação de uso único e a
+cadeia de auditoria.
+
+Limites honestos: a matriz RBAC foi provada em k3s **sem agent** (control
+plane real, sem node: `can-i` e token real, pod `Pending`) em 2026-12-20;
+Kind **não** foi provado neste ambiente (kernel sem bridge/nftables e sem
+cgroup delegável), então pod rodando + logs reais se provam no Mac com
+`bash k8s/testar-no-mac.sh`. A sanitização cobre padrões conhecidos (JWT,
+Bearer, `chave=valor` sensível, URL com credencial, chave privada); log
+que imprime segredo em formato livre continua risco do workload — por
+isso o RBAC não lê secrets e toda saída é truncada. A auditoria pressupõe
+um único processo escritor (o servidor `sc mcp`) e o `kubectl` no PATH do
+operador.
 
 ## Desenvolvimento
 

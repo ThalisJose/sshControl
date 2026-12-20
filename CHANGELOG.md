@@ -7,6 +7,17 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- Camada Kubernetes do `sc mcp` (`cmd/mcp_k8s.go`): ferramentas fechadas `k8s_list_contexts` (só nomes), `k8s_get`, `k8s_logs` e `k8s_describe` sanitizados/truncados, e `k8s_approved_action` (`rollout-restart`/`scale`) com aprovação humana fora do canal, de uso único, pronta para o servidor MCP registrar via `MCPK8sTools`/`RegisterMCPK8sTools`
+- Política por contexto/namespace em `~/.sshControl/mcp-k8s.yaml` (sem política = negado e invisível; produção sempre readonly), validação de recurso/namespace/nome/container por regex/allowlist e execução do `kubectl` sem shell, com kubeconfig dedicado e saída limitada
+- Manifestos em `k8s/`: RBAC readonly por namespace (`rbac.yaml`), RBAC opcional mínimo das ações aprovadas (`approved-actions.yaml`), exemplo de política, README com passo a passo e script `testar-no-mac.sh` (Kind) com asserts de `Forbidden`; matriz RBAC provada em k3s sem agent, Kind/pod rodando ainda não provados neste ambiente
+
+### Security
+
+- ServiceAccount readonly sem secrets, configmaps, `pods/exec`, `pods/portforward` e sem nenhum verbo de escrita; escrita aprovada usa ServiceAccount e kubeconfig separados, nunca em produção
+- Token nunca lido pelo processo nem exposto em resposta, erro ou auditoria; toda chamada k8s gera registro JSONL encadeado por hash (0600) e falha de auditoria retém a resposta (fail closed)
+
 ## [1.2.1] - 2026-11-04
 
 ### Fixed

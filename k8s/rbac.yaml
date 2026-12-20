@@ -1,0 +1,66 @@
+# RBAC readonly do `sc mcp` — um namespace por vez.
+#
+# Aplique trocando "laboratorio" pelo namespace real (e repita o bloco
+# ServiceAccount/Role/RoleBinding para cada namespace liberado):
+#
+#   kubectl apply -f rbac.yaml
+#
+# O que esta ServiceAccount PODE: get/list/watch de pods, pods/log,
+# services, events e deployments, só neste namespace.
+# O que ela NÃO pode (de propósito): secrets, configmaps, pods/exec,
+# pods/portforward, create/update/patch/delete de qualquer coisa, e nada
+# em outros namespaces. É a segunda tranca do desenho: mesmo que um bug
+# na política do `sc mcp` deixe uma chamada passar, o apiserver nega.
+#
+# Matriz provada em k3s sem agent (can-i + token real) em 2026-12-20;
+# pod rodando + logs reais: testar-no-mac.sh (Kind). Ver k8s/README.md.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: laboratorio
+  labels:
+    app.kubernetes.io/part-of: sc-mcp
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sc-mcp-readonly
+  namespace: laboratorio
+  labels:
+    app.kubernetes.io/part-of: sc-mcp
+# O token é emitido sob demanda (kubectl create token, validade curta) e
+# fica só no kubeconfig dedicado do operador; o pod nunca monta token.
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sc-mcp-readonly
+  namespace: laboratorio
+  labels:
+    app.kubernetes.io/part-of: sc-mcp
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, events]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch]
+  # sem secrets, sem configmaps, sem pods/exec, sem pods/portforward,
+  # sem create/update/patch/delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sc-mcp-readonly
+  namespace: laboratorio
+  labels:
+    app.kubernetes.io/part-of: sc-mcp
+subjects:
+  - kind: ServiceAccount
+    name: sc-mcp-readonly
+    namespace: laboratorio
+roleRef:
+  kind: Role
+  name: sc-mcp-readonly
+  apiGroup: rbac.authorization.k8s.io

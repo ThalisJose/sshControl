@@ -20,6 +20,7 @@ const defaultConfigTemplate = `---
 config:
   default_user: ubuntu
   auto_create: false            # Se true, salva hosts não cadastrados automaticamente com tag "autocreated"
+  disable_update_check: false   # Se true, desliga a checagem de atualização em background (ou use SC_NO_UPDATE_CHECK=1)
   dir_cp_default: ~/sshControl  # Diretório padrão para downloads via 'sc cp down'
   proxy: "192.168.0.1:3128"     # IP:PORT do proxy HTTP/HTTPS/FTP na máquina local
   proxy_port: 9999              # Porta local no host remoto para acessar o proxy
@@ -44,6 +45,20 @@ config:
       host: jump.staging.example.com
       user: ubuntu
       port: 22
+
+# Servidor MCP restrito para agentes de IA ('sc mcp', via stdio). Sem este
+# bloco nenhum host é acessível pelo MCP. A política é por tag do host:
+# denied (padrão, invisível) | readonly | readwrite-approved (escrita só com
+# aprovação fora do canal). Descomente e ajuste para habilitar:
+# mcp:
+#   groups:
+#     laboratorio: {mode: readwrite-approved}
+#     producao: {mode: readonly}
+#   # user: ubuntu              # usuário SSH do MCP (padrão: default_user)
+#   # jump_host: production-jump
+#   # timeout_s: 30
+#   # max_output_bytes: 32768
+#   # approval_ttl_s: 600       # validade máxima da aprovação (teto: 3600)
 
 hosts:
   - name: dns

@@ -212,3 +212,31 @@ func TestUnsupportedSubcommandFlagsAreRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateCheckOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		env             string
+		disableInConfig bool
+		wantDisabled    bool
+	}{
+		{name: "padrão checa", env: "", wantDisabled: false},
+		{name: "env desliga", env: "1", wantDisabled: true},
+		{name: "env true desliga", env: "true", wantDisabled: true},
+		{name: "env 0 não desliga", env: "0", wantDisabled: false},
+		{name: "config desliga", env: "", disableInConfig: true, wantDisabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SC_NO_UPDATE_CHECK", tc.env)
+			if got := updateCheckDisabled(tc.disableInConfig); got != tc.wantDisabled {
+				t.Fatalf("updateCheckDisabled(%v) com env %q = %v, want %v",
+					tc.disableInConfig, tc.env, got, tc.wantDisabled)
+			}
+			if tc.wantDisabled {
+				if canal := checkForUpdatesBackground("v1.0.0", tc.disableInConfig); canal != nil {
+					t.Fatal("opt-out deveria retornar canal nil sem checar rede")
+				}
+			}
+		})
+	}
+}

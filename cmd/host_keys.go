@@ -17,6 +17,10 @@ import (
 type HostKeyOptions struct {
 	IgnoreMismatch bool
 	KnownHostsFile string // Vazio usa ~/.ssh/known_hosts, independente de SCCONFIG.
+	// Strict desliga o TOFU: host sem chave cadastrada é recusado (nada é
+	// salvo) e IgnoreMismatch é ignorado. É o modo do 'sc mcp': o host só
+	// entra depois de a chave ser conferida e cadastrada no uso pessoal.
+	Strict bool
 }
 
 // Serializa atualizações feitas pelas conexões deste processo.
@@ -27,7 +31,7 @@ func (s *SSHConnection) hostKeyCallback() (ssh.HostKeyCallback, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newHostKeyCallback(filename, s.HostKeyOptions.IgnoreMismatch), nil
+	return newHostKeyCallback(filename, s.HostKeyOptions.IgnoreMismatch, s.HostKeyOptions.Strict), nil
 }
 
 func (s *SSHConnection) hostKeyFile() (string, error) {
@@ -114,7 +118,11 @@ func (s *SSHConnection) hostKeyAlgorithms(address string) ([]string, error) {
 	return append(algorithms, remaining...), nil
 }
 
-func newHostKeyCallback(filename string, ignoreMismatch bool) ssh.HostKeyCallback {
+// newHostKeyCallback valida a chave do servidor contra o known_hosts.
+// Com strict (caminho MCP), host desconhecido é recusado sem salvar nada e
+// ignoreMismatch não tem efeito: não há TOFU nem opção de ignorar.
+func newHostKeyCallback(filename string, ignoreMismatch bool, strict ...bool) ssh.HostKeyCallback {
+	strictMode := len(strict) > 0 && strict[0]
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		hostKeyMu.Lock()
 		defer hostKeyMu.Unlock()
@@ -138,11 +146,14 @@ func newHostKeyCallback(filename string, ignoreMismatch bool) ssh.HostKeyCallbac
 		}
 		fingerprint := ssh.FingerprintSHA256(key)
 		if len(keyErr.Want) > 0 {
-			if !ignoreMismatch {
+			if strictMode || !ignoreMismatch {
 				return fmt.Errorf("chave SSH diferente para %s: recebida %s; confira %s. Após verificar a identidade do servidor, use --ignore-host-key nesta execução ou remova a entrada antiga do known_hosts: %w", hostname, fingerprint, filename, err)
 			}
 			fmt.Fprintf(os.Stderr, "⚠️  Chave SSH diferente para %s (%s) aceita por --ignore-host-key; %s não será alterado.\n", hostname, fingerprint, filename)
 			return nil
+		}
+		if strictMode {
+			return fmt.Errorf("chave SSH de %s (%s) não cadastrada em %s; no modo estrito ela não é aceita nem salva automaticamente. Confira a identidade do servidor e cadastre a chave no uso pessoal antes: %w", hostname, fingerprint, filename, err)
 		}
 		if err := saveHostKey(filename, hostname, key); err != nil {
 			return fmt.Errorf("erro ao salvar chave de %s: %w", hostname, err)

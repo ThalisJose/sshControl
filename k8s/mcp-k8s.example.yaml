@@ -1,0 +1,23 @@
+# Política Kubernetes do `sc mcp` — copie para ~/.sshControl/mcp-k8s.yaml
+# (chmod 600) e ajuste. Sem política para um contexto/namespace, o agente
+# não vê e não acessa: negado por padrão.
+#
+# - name: nome público do contexto, o único que o agente conhece.
+# - kubeconfig: arquivo dedicado da ServiceAccount readonly (0600),
+#   gerado a partir de rbac.yaml; nunca o seu kubeconfig pessoal.
+# - kubeconfig_approved: opcional, ServiceAccount de approved-actions.yaml;
+#   sem ele, k8s_approved_action é sempre negado.
+# - mode: readonly | readwrite-approved (escrita só com aprovação humana
+#   fora do canal, uso único). Namespace producao/production/prod é sempre
+#   readonly, mesmo se aqui estiver readwrite-approved.
+contexts:
+  - name: lab
+    kubeconfig: ~/.sshControl/kubeconfig-lab-readonly.yaml
+    kubeconfig_approved: ~/.sshControl/kubeconfig-lab-approved.yaml
+    namespaces:
+      laboratorio: { mode: readwrite-approved }
+      leitura: { mode: readonly }
+  - name: producao
+    kubeconfig: ~/.sshControl/kubeconfig-producao-readonly.yaml
+    namespaces:
+      producao: { mode: readonly }

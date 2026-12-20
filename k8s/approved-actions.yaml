@@ -1,0 +1,52 @@
+# RBAC OPCIONAL das ações aprovadas do `sc mcp` (k8s_approved_action).
+#
+# Só aplique se for usar rollout-restart/scale com aprovação humana fora
+# do canal, e nunca em namespace de produção (o código também bloqueia).
+# É uma ServiceAccount separada, com kubeconfig separado
+# (kubeconfig_approved na política): o token readonly do dia a dia
+# continua sem nenhum verbo de escrita.
+#
+# Pode: get/patch de deployments (rollout restart) e get/update/patch de
+# deployments/scale (scale), só neste namespace.
+# Não pode: delete, secrets, configmaps, pods/exec, pods/portforward,
+# criar/aplicar manifestos, nem tocar em outros namespaces.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sc-mcp-approved
+  namespace: laboratorio
+  labels:
+    app.kubernetes.io/part-of: sc-mcp
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sc-mcp-approved
+  namespace: laboratorio
+  labels:
+    app.kubernetes.io/part-of: sc-mcp
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, patch]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, update, patch]
+  # sem delete, sem secrets, sem pods/exec, sem pods/portforward
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sc-mcp-approved
+  namespace: laboratorio
+  labels:
+    app.kubernetes.io/part-of: sc-mcp
+subjects:
+  - kind: ServiceAccount
+    name: sc-mcp-approved
+    namespace: laboratorio
+roleRef:
+  kind: Role
+  name: sc-mcp-approved
+  apiGroup: rbac.authorization.k8s.io
